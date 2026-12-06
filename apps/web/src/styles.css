@@ -1,0 +1,124 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f7f7f5;
+  --fg: #1d1d1b;
+  --muted: #6b6b66;
+  --panel: #ffffff;
+  --border: #d9d9d4;
+  --ok: #1f7a3d;
+  --warn: #9a6500;
+  --bad: #b3261e;
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615;
+    --fg: #ececea;
+    --muted: #a1a19b;
+    --panel: #1f1f1d;
+    --border: #3a3a37;
+    --ok: #5cc47f;
+    --warn: #e0a83a;
+    --bad: #ff8a80;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 960px;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.bar h1 {
+  margin: 0 auto 0 0;
+  font-size: 1.25rem;
+}
+
+.status::before {
+  content: '●';
+  margin-right: 6px;
+}
+
+.status-connected {
+  color: var(--ok);
+}
+
+.status-connecting,
+.status-offline {
+  color: var(--warn);
+}
+
+.status-error {
+  color: var(--bad);
+}
+
+.pending {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+button {
+  font: inherit;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.error {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--bad);
+  border-radius: 6px;
+  color: var(--bad);
+}
+
+.editor {
+  flex: 1;
+  width: 100%;
+  min-height: 60vh;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--fg);
+  font:
+    15px/1.6 ui-monospace,
+    'Cascadia Code',
+    Menlo,
+    monospace;
+  resize: vertical;
+}
+
+.note {
+  color: var(--muted);
+  font-size: 0.85rem;
+}

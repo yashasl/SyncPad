@@ -4,6 +4,8 @@
     "lib": ["es2023", "dom", "dom.iterable"],
     "module": "esnext",
     "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "types": [],
     "noEmit": true
   },
   "include": ["src"]

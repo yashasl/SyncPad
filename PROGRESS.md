@@ -284,3 +284,58 @@ left to right; the replicas had converged either way.
 **Known limitations**
 
 - Rate limiting is per process and in memory; the tests run one server per test.
+
+## P6 — Web app and sync client (2026-12-06)
+
+**Dependencies** (verified with `npm view`, pinned exactly; peers checked):
+`react`/`react-dom` 19.3.1, `vite` 8.4.1 (same version Vitest already uses),
+`@vitejs/plugin-react` 6.3.1 (peer `vite ^8`, other peers optional), `@types/react` 19.3.3,
+`@types/react-dom` 19.3.0. Vite's proxy `ws` option and plugin-react's default export were
+checked in their `.d.ts` files.
+
+**What was built** (`apps/web`)
+
+- `src/sync.ts` — `SyncClient` (no React): RGA replica, `lastSeq`, outbox; prefix/suffix
+  diff → deletes then inserts; IME: input ignored while composing, remote ops held and
+  applied after `compositionend`; outbox entries removed when the same op (`t` + key) comes
+  back; hello with `since = lastSeq` then outbox resend; capped exponential backoff with
+  jitter, reset after a complete history; 1008 → `error` status with the server's message,
+  no reconnect; caret/selection restored with `visibleCountThrough`.
+- `src/App.tsx` — textarea (text only ever set as `.value`), status, pending count, copy
+  share link, `?doc` generated with `history.replaceState` when missing/invalid, fresh
+  `crypto.randomUUID()` client id per load, same-origin `ws(s)://<host>/ws`.
+- `vite.config.mjs` — `/ws` (WebSocket) and `/api` proxied to `SYNCPAD_SERVER` (default
+  `http://localhost:8080`); source condition for workspace packages.
+- Built `index.html` has no inline script or style (compatible with the P7 CSP).
+
+**Problems found and fixed**
+
+- `WebSocket` was not assignable to the hand-written `SocketLike` (handler parameter
+  types). `SocketLike` now uses the DOM `Event`/`MessageEvent`/`CloseEvent` types and the
+  fake socket dispatches real events (Node 26 provides these globals; checked).
+- `import './styles.css'` needed `vite/client` types (`src/vite-env.d.ts`).
+- One selection test failed (`'1245'` vs `'245'`) because the fake `getSelection` ignored
+  the selection the client had just applied; a real textarea keeps it, so the fake now does.
+- ESLint `no-useless-assignment` in a test; fixed the test.
+
+**Gate**
+
+- `npm test` → crdt 38, server 46, web 20 passed (diff cases, hello/since, deletes-then-
+  inserts, outbox confirm, offline queue + ordered resend, backoff
+  `[75,150,300,600,750,750]` and jitter bounds, backoff reset, 1008 handling, stop(),
+  caret and selection restore, history pages, IME hold/apply).
+- `npm run build` (crdt → server → web) → exit 0, `dist/assets/index-*.js 228.81 kB`;
+  `npm run lint` and `npm run typecheck` → exit 0.
+- Dev stack (`npm run dev -w @syncpad/server` on 8080 + `npm run dev -w @syncpad/web` on
+  5173): `GET /` via Vite → 200; a script ran two real `SyncClient`s through the Vite `/ws`
+  proxy: concurrent edits converged (`"dlrohello w"` on both), then A's socket was killed,
+  A edited offline (`pending 1`, `offline`), B edited, A reconnected →
+  `">dlrohello w!"` on both, `lastSeq 13/13`, pending buffers `0/0`.
+
+**Known limitations**
+
+- The prefix/suffix diff cannot tell which of two equal adjacent characters was typed, so
+  the new character may be anchored to the other one; the text is identical locally and
+  only the merge position relative to concurrent edits can differ.
+- No browser (DOM) tests; the React layer is thin and the logic lives in `SyncClient`.
+- Emoji are two UTF-16 code units; concurrent edits between the halves can garble them.
