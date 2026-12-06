@@ -1,70 +1,100 @@
 import { describe, expect, it } from 'vitest';
 import { canEdit, effectiveRole } from './accounts.js';
 import { parseCookies } from './api.js';
-import { safeReturnTo } from './auth.js';
-import { ConfigError, loadConfig } from './config.js';
+import { ConfigError, DEFAULT_FIREBASE_CERTS_URL, loadConfig } from './config.js';
+import { FirebaseTokenVerifier, TokenError } from './firebase.js';
 
 const base = {
   DATABASE_URL: 'postgres://u:p@localhost/db',
   ALLOWED_ORIGINS: 'http://localhost:8080',
 };
+const fb = {
+  FIREBASE_PROJECT_ID: 'my-project-123',
+  FIREBASE_API_KEY: 'AIzaSyB-4JxAe_0123456789abcdef',
+  FIREBASE_AUTH_DOMAIN: 'my-project-123.firebaseapp.com',
+};
 
-describe('OIDC configuration', () => {
-  it('is disabled when no Google client is configured', () => {
-    expect(loadConfig(base).oidc).toBeNull();
+describe('Firebase configuration', () => {
+  it('is disabled when nothing is configured', () => {
+    expect(loadConfig(base).firebase).toBeNull();
     expect(loadConfig(base).publicUrl).toBe('http://localhost:8080');
   });
 
-  it('defaults to Google', () => {
-    const c = loadConfig({ ...base, GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'secret' });
-    expect(c.oidc).toEqual({
-      issuer: 'https://accounts.google.com',
-      clientId: 'id',
-      clientSecret: 'secret',
-      allowInsecure: false,
+  it('uses Google certificates by default', () => {
+    expect(loadConfig({ ...base, ...fb }).firebase).toEqual({
+      projectId: 'my-project-123',
+      apiKey: 'AIzaSyB-4JxAe_0123456789abcdef',
+      authDomain: 'my-project-123.firebaseapp.com',
+      certsUrl: DEFAULT_FIREBASE_CERTS_URL,
     });
+    expect(DEFAULT_FIREBASE_CERTS_URL).toBe(
+      'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+    );
   });
 
   it.each([
-    [{ GOOGLE_CLIENT_ID: 'id' }, /both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET/],
-    [{ GOOGLE_CLIENT_SECRET: 's' }, /both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET/],
-    [
-      { GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 's', OIDC_ISSUER: 'http://idp.test' },
-      /must use https/,
-    ],
+    [{ FIREBASE_PROJECT_ID: 'my-project-123' }, /together, or none/],
+    [{ ...fb, FIREBASE_AUTH_DOMAIN: '' }, /together, or none/],
+    [{ ...fb, FIREBASE_PROJECT_ID: 'My Project' }, /FIREBASE_PROJECT_ID must be/],
+    [{ ...fb, FIREBASE_API_KEY: 'short' }, /FIREBASE_API_KEY does not look/],
+    [{ ...fb, FIREBASE_AUTH_DOMAIN: 'https://x.firebaseapp.com' }, /host name/],
+    [{ ...fb, FIREBASE_CERTS_URL: 'not a url' }, /FIREBASE_CERTS_URL/],
     [{ PUBLIC_URL: 'http://localhost:8080/app' }, /PUBLIC_URL must be an origin/],
     [{ PUBLIC_URL: 'nope' }, /not a valid URL/],
   ])('rejects invalid settings (%#)', (extra, message) => {
     expect(() => loadConfig({ ...base, ...extra })).toThrow(ConfigError);
     expect(() => loadConfig({ ...base, ...extra })).toThrow(message);
   });
-
-  it('allows an http issuer only with OIDC_ALLOW_INSECURE (test provider)', () => {
-    const c = loadConfig({
-      ...base,
-      GOOGLE_CLIENT_ID: 'id',
-      GOOGLE_CLIENT_SECRET: 's',
-      OIDC_ISSUER: 'http://idp.test:9000',
-      OIDC_ALLOW_INSECURE: 'true',
-    });
-    expect(c.oidc?.allowInsecure).toBe(true);
-  });
 });
 
-describe('safeReturnTo', () => {
-  it.each([
-    ['/?doc=1', '/?doc=1'],
-    ['/a/b', '/a/b'],
-    [null, '/'],
-    ['', '/'],
-    ['https://evil.example', '/'],
-    ['//evil.example', '/'],
-    ['/\\evil.example', '/'],
-    ['/ x', '/'],
-    ['javascript:alert(1)', '/'],
-    [`/${'a'.repeat(600)}`, '/'],
-  ])('%j -> %j', (input, expected) => {
-    expect(safeReturnTo(input)).toBe(expected);
+describe('FirebaseTokenVerifier', () => {
+  const config = {
+    projectId: 'p1',
+    apiKey: 'k'.repeat(30),
+    authDomain: 'p1.firebaseapp.com',
+    certsUrl: 'https://certs.test/x509',
+  };
+
+  it('uses the issuer Firebase documents', () => {
+    expect(new FirebaseTokenVerifier(config).issuer).toBe('https://securetoken.google.com/p1');
+  });
+
+  it('rejects malformed tokens and non-RS256 headers before fetching keys', async () => {
+    let fetches = 0;
+    const v = new FirebaseTokenVerifier(config, Date.now, () => {
+      fetches++;
+      return Promise.reject(new Error('should not fetch'));
+    });
+    const header = (h: object) => Buffer.from(JSON.stringify(h)).toString('base64url');
+    await expect(v.verify('garbage')).rejects.toThrow(TokenError);
+    await expect(v.verify(`${header({ alg: 'HS256', kid: 'a' })}.e30.sig`)).rejects.toThrow(
+      'alg must be RS256',
+    );
+    await expect(v.verify(`${header({ alg: 'RS256' })}.e30.sig`)).rejects.toThrow('missing kid');
+    expect(fetches).toBe(0);
+  });
+
+  it('refetches certificates for an unknown kid at most once a minute', async () => {
+    let now = 1_000_000;
+    let fetches = 0;
+    const v = new FirebaseTokenVerifier(
+      config,
+      () => now,
+      () => {
+        fetches++;
+        // A syntactically valid response with no usable keys.
+        return Promise.resolve(
+          new Response(JSON.stringify({}), { headers: { 'Cache-Control': 'max-age=3600' } }),
+        );
+      },
+    );
+    const token = `${Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'k9' })).toString('base64url')}.e30.sig`;
+    await expect(v.verify(token)).rejects.toThrow();
+    await expect(v.verify(token)).rejects.toThrow();
+    expect(fetches).toBe(1);
+    now += 61_000;
+    await expect(v.verify(token)).rejects.toThrow();
+    expect(fetches).toBe(2);
   });
 });
 

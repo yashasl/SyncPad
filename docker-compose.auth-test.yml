@@ -1,14 +1,14 @@
-# TEST ONLY. Points the server at the fake OpenID provider (scripts/fake-oidc.mjs) that
-# `npm run smoke:auth` starts on the host. Usage:
+# TEST ONLY. Points the server at the fake Firebase certificate endpoint
+# (scripts/fake-firebase.mjs) that `npm run smoke:auth` starts on the host. Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.auth-test.yml up --build -d --wait
 #   npm run smoke:auth
 services:
   server:
     environment:
-      OIDC_ISSUER: http://host.docker.internal:9000
-      OIDC_ALLOW_INSECURE: 'true'
-      GOOGLE_CLIENT_ID: fake-client-id
-      GOOGLE_CLIENT_SECRET: fake-client-secret
+      FIREBASE_PROJECT_ID: syncpad-smoke
+      FIREBASE_API_KEY: AIzaFakeKeyForSmokeTests_000000
+      FIREBASE_AUTH_DOMAIN: syncpad-smoke.firebaseapp.com
+      FIREBASE_CERTS_URL: http://host.docker.internal:9000/certs
       MAX_LOGINS_PER_IP_PER_10_MIN: '100'
     extra_hosts:
       - 'host.docker.internal:host-gateway'

@@ -1,18 +1,21 @@
-export interface OidcConfig {
-  /** OpenID Connect issuer; Google by default. */
-  issuer: string;
-  clientId: string;
-  clientSecret: string;
-  /** Allows an http:// issuer. Only for the test provider; never for Google. */
-  allowInsecure: boolean;
+/** Public Firebase web config (not secrets) plus where to fetch token-signing certificates. */
+export interface FirebaseConfig {
+  projectId: string;
+  apiKey: string;
+  authDomain: string;
+  /** Google's certificate URL; overridable only for the test provider. */
+  certsUrl: string;
 }
+
+export const DEFAULT_FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
 export interface Config {
   databaseUrl: string;
-  /** Public origin of the app (used for the OAuth redirect URI and Secure cookies). */
+  /** Public origin of the app (https => Secure cookies). */
   publicUrl: string;
   /** null when sign-in is not configured: v0.1 link-only mode. */
-  oidc: OidcConfig | null;
+  firebase: FirebaseConfig | null;
   maxLoginsPerIpPer10Min: number;
   port: number;
   allowedOrigins: ReadonlySet<string>;
@@ -83,25 +86,33 @@ function bool(env: Env, name: string): boolean {
   throw new ConfigError(`${name} must be "true" or "false", got "${raw}"`);
 }
 
-function loadOidc(env: Env): OidcConfig | null {
-  const clientId = env.GOOGLE_CLIENT_ID?.trim() ?? '';
-  const clientSecret = env.GOOGLE_CLIENT_SECRET?.trim() ?? '';
-  if (clientId === '' && clientSecret === '') return null;
-  if (clientId === '' || clientSecret === '') {
-    throw new ConfigError('set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or neither');
+function loadFirebase(env: Env): FirebaseConfig | null {
+  const projectId = env.FIREBASE_PROJECT_ID?.trim() ?? '';
+  const apiKey = env.FIREBASE_API_KEY?.trim() ?? '';
+  const authDomain = env.FIREBASE_AUTH_DOMAIN?.trim() ?? '';
+  const set = [projectId, apiKey, authDomain].filter((v) => v !== '').length;
+  if (set === 0) return null;
+  if (set !== 3) {
+    throw new ConfigError(
+      'set FIREBASE_PROJECT_ID, FIREBASE_API_KEY and FIREBASE_AUTH_DOMAIN together, or none',
+    );
   }
-  const issuer = env.OIDC_ISSUER?.trim() || 'https://accounts.google.com';
-  const allowInsecure = bool(env, 'OIDC_ALLOW_INSECURE');
-  let url: URL;
+  if (!/^[a-z0-9-]{4,63}$/.test(projectId)) {
+    throw new ConfigError('FIREBASE_PROJECT_ID must be a Firebase project id (a-z, 0-9, -)');
+  }
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(apiKey)) {
+    throw new ConfigError('FIREBASE_API_KEY does not look like a Firebase web API key');
+  }
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(authDomain)) {
+    throw new ConfigError('FIREBASE_AUTH_DOMAIN must be a host name like my-app.firebaseapp.com');
+  }
+  const certsUrl = env.FIREBASE_CERTS_URL?.trim() || DEFAULT_FIREBASE_CERTS_URL;
   try {
-    url = new URL(issuer);
+    new URL(certsUrl);
   } catch {
-    throw new ConfigError(`OIDC_ISSUER "${issuer}" is not a valid URL`);
+    throw new ConfigError('FIREBASE_CERTS_URL is not a valid URL');
   }
-  if (url.protocol !== 'https:' && !allowInsecure) {
-    throw new ConfigError('OIDC_ISSUER must use https (OIDC_ALLOW_INSECURE is for tests only)');
-  }
-  return { issuer, clientId, clientSecret, allowInsecure };
+  return { projectId, apiKey, authDomain, certsUrl };
 }
 
 /** Reads and validates configuration; throws ConfigError with a readable message. */
@@ -118,12 +129,12 @@ export function loadConfig(env: Env): Config {
     throw new ConfigError(`PUBLIC_URL "${publicUrl}" is not a valid URL`);
   }
   if (parsedPublic.origin !== publicUrl) {
-    throw new ConfigError(`PUBLIC_URL must be an origin like https://pad.example.com`);
+    throw new ConfigError('PUBLIC_URL must be an origin like https://pad.example.com');
   }
   return {
     databaseUrl,
     publicUrl,
-    oidc: loadOidc(env),
+    firebase: loadFirebase(env),
     maxLoginsPerIpPer10Min: positiveInt(env, 'MAX_LOGINS_PER_IP_PER_10_MIN', 20),
     port: positiveInt(env, 'PORT', 8080, 65535),
     allowedOrigins: parseOrigins(required(env, 'ALLOWED_ORIGINS')),

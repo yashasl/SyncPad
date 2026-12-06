@@ -89,13 +89,31 @@ const h = page.headers;
 const csp = h.get('content-security-policy') ?? '';
 for (const directive of [
   "default-src 'self'",
-  "connect-src 'self'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "object-src 'none'",
 ]) {
   check(`CSP has ${directive}`, csp.includes(directive));
 }
+const directive = (name) =>
+  csp
+    .split(';')
+    .map((d) => d.trim())
+    .find((d) => d.startsWith(`${name} `));
+check(
+  'CSP connect-src allows only self + Firebase Auth APIs',
+  directive('connect-src') ===
+    "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com",
+);
+check(
+  'CSP script-src allows only self + apis.google.com',
+  directive('script-src') === "script-src 'self' https://apis.google.com",
+);
+check('CSP has no unsafe-inline or unsafe-eval', !/unsafe-(inline|eval)/.test(csp));
+check(
+  'COOP is same-origin-allow-popups',
+  h.get('cross-origin-opener-policy') === 'same-origin-allow-popups',
+);
 check('X-Content-Type-Options: nosniff', h.get('x-content-type-options') === 'nosniff');
 check('Referrer-Policy: no-referrer', h.get('referrer-policy') === 'no-referrer');
 check('Permissions-Policy present', (h.get('permissions-policy') ?? '').includes('camera=()'));

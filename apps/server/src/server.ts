@@ -4,7 +4,7 @@ import type { Op } from '@syncpad/crdt';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { canEdit, type Accounts, type Role } from './accounts.js';
 import { SESSION_COOKIE, createApi, parseCookies } from './api.js';
-import { OidcLogin } from './auth.js';
+import { FirebaseTokenVerifier } from './firebase.js';
 import type { Config } from './config.js';
 import { ConnectionCounter, SlidingWindowCounter, TokenBucket } from './limits.js';
 import { errorFields, type Logger } from './logger.js';
@@ -70,7 +70,7 @@ export function createSyncServer(
   const docConns = new ConnectionCounter(config.maxConnectionsPerDoc);
   const newDocs = new SlidingWindowCounter(config.maxNewDocsPerIpPerHour, HOUR_MS);
   const logins = new SlidingWindowCounter(config.maxLoginsPerIpPer10Min, 10 * 60 * 1000);
-  const login = config.oidc ? new OidcLogin(config.oidc, config.publicUrl) : null;
+  const firebase = config.firebase ? new FirebaseTokenVerifier(config.firebase) : null;
   const rooms = new Map<string, Room>();
   const conns = new Set<Conn>();
   let shuttingDown = false;
@@ -80,7 +80,7 @@ export function createSyncServer(
   const api = createApi({
     config,
     accounts,
-    login,
+    firebase,
     newDocs,
     logins,
     log,

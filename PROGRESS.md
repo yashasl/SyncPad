@@ -544,3 +544,76 @@ EXTENSION citext` needs CREATE on the database, which the least-privilege app ro
 - Real Google sign-in cannot run in CI; it must be checked by hand with real credentials.
 - Pending sign-ins are in memory (single process; lost on restart).
 - No ownership transfer; owners cannot be removed through the API.
+
+## v0.3 — Sign in with Google through Firebase Authentication (2026-12-06)
+
+**User decision**: replace the direct Google OAuth client with Firebase Authentication
+(user: "i will go with firebase npm install firebase"). The trade-offs (CSP widening, new
+browser dependency) were explained first; recorded as a deviation from section 4.5
+`connect-src 'self'` and section 7 "OAuth/SSO".
+
+**Verification before use**
+
+- `firebase` 13.4.0 exists, but `npm audit` after installing it reported **4 high**
+  (`@grpc/grpc-js` via `@firebase/firestore`); npm's "fix" was a downgrade to firebase 9.14.
+  Instead SyncPad depends only on `@firebase/app` 0.16.7 and `@firebase/auth` 1.13.11 — the
+  exact versions firebase 13.4.0 uses — whose deps contain no Firestore/gRPC → audit 0.
+  `@react-native-async-storage/async-storage` peer is marked optional.
+- Firebase's "Verify ID tokens using a third-party JWT library" (read via the docs page):
+  RS256, kid from the X.509 endpoint, exp future, iat and auth_time past, aud = project id,
+  iss = `https://securetoken.google.com/<projectId>`, non-empty sub, cache keys per max-age.
+  "manage-cookies" recommends checking `auth_time` (5-minute sample) before issuing sessions.
+- CSP needs found in the installed `@firebase/auth` code: it injects
+  `https://apis.google.com/js/api.js`, calls `identitytoolkit.googleapis.com` and
+  `securetoken.googleapis.com`, and uses the authDomain `__/auth/iframe`.
+- `jose` 6.3.0 (now a server dependency): `importX509`, `jwtVerify`, `decodeProtectedHeader`;
+  `jwtVerify` checks iat only with `maxTokenAge`, so iat/auth_time are checked explicitly.
+- Dev only: `@peculiar/x509` 3.1.0 + `reflect-metadata` 0.2.2 (required by it, per its README
+  and confirmed by the runtime error without it) to create self-signed X.509 certificates for
+  the fake Firebase endpoint. Removed: `openid-client`.
+
+**What changed**
+
+- Server: `firebase.ts` (`FirebaseTokenVerifier`), `POST /api/auth/firebase` (CSRF, exact-key
+  body, per-IP rate limit, 401 on any token problem, 409 if the email belongs to another
+  account), `/api/me` returns the public Firebase web config; the OIDC module and
+  `/api/auth/google/*` were removed. Config: `FIREBASE_PROJECT_ID/API_KEY/AUTH_DOMAIN`
+  (all or none), `FIREBASE_CERTS_URL` (test override only). Sessions, roles and sharing are
+  unchanged; no migration needed (users are keyed by issuer + subject).
+- Web: `firebase.ts` lazy-loads the SDK on click, `initializeAuth` with `inMemoryPersistence`,
+  `signInWithPopup(GoogleAuthProvider)`, `getIdToken`, then `signOut`; the token is exchanged
+  once. Firebase is in separate lazy chunks (main bundle 228.8 → 236.8 kB).
+- nginx: CSP adds only the Firebase hosts above; COOP → `same-origin-allow-popups`.
+- Tests/CI: `scripts/fake-firebase.mjs` (self-signed X.509 certs in Google's JSON format,
+  Firebase-shaped tokens); `auth.int.test.ts` rewritten; `smoke-auth.mjs` rewritten;
+  `docker-compose.auth-test.yml` points `FIREBASE_CERTS_URL` at the host.
+
+**Problems found and fixed**
+
+- Unit test caught a real bug: when the certificate endpoint failed or returned no keys, the
+  cache never got an expiry, so every sign-in would refetch. Now all refreshes are limited to
+  once a minute and old keys are kept on failure.
+- `App.tsx` fallback for `/api/me` lacked the new `firebase` field (typecheck).
+- Stale `apps/server/dist/auth.*` from the previous build (git-ignored; `tsc` does not delete
+  old outputs) — removed and rebuilt.
+
+**Gate**
+
+- `npm test` → crdt 38, server 62, web 28; lint, typecheck, build → 0;
+  `npm audit` and `npm audit --omit=dev --audit-level=high` → 0 vulnerabilities.
+- `npm run test:integration` three times → `Tests 68 passed (68)` each (34 auth tests:
+  12 rejected-token cases + `alg: none`, body validation, login CSRF, cert caching, rate
+  limit, sessions, roles, IDOR, logging).
+- Mutation checks: allowing any provider → `non-Google provider` test fails; dropping the
+  5-minute check → `sign-in older than 5 minutes` fails. Both restored.
+- Real Google endpoint: 2 certificates, `max-age=18078`; a token with a real kid and a bogus
+  signature fails at `JWSSignatureVerificationFailed` (import works), unknown kid rejected.
+- Docker with the auth-test override: all healthy, `npm run smoke` → `SMOKE OK` (incl. exact
+  CSP/COOP checks), `npm run smoke:auth` → 13/13 `AUTH SMOKE OK`.
+
+**Known limitations**
+
+- The real Google popup can only be tested by hand in a browser with the user's Firebase
+  project (Google provider enabled, `localhost` in Authorized domains).
+- `frame-src https://*.firebaseapp.com` allows any Firebase auth domain to be framed by our
+  page (the page itself only frames the configured one); a custom auth domain needs a CSP edit.

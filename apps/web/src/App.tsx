@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { createApi, signInUrl, type Me } from './api.js';
+import { ApiError, createApi, type Me } from './api.js';
+import { googleIdToken, signInErrorMessage } from './firebase.js';
 import { ShareDialog } from './ShareDialog.js';
 import { SyncClient, type Role, type Status } from './sync.js';
 
@@ -15,18 +16,6 @@ function documentId(): string {
   url.searchParams.set('doc', fresh);
   window.history.replaceState(null, '', url);
   return fresh;
-}
-
-/** Reads and removes ?login=… (set by the server after a failed sign-in). */
-function takeLoginError(): string | null {
-  const url = new URL(window.location.href);
-  const value = url.searchParams.get('login');
-  if (value === null) return null;
-  url.searchParams.delete('login');
-  window.history.replaceState(null, '', url);
-  return value === 'email_in_use'
-    ? 'That email is already linked to another account.'
-    : 'Sign-in failed. Please try again.';
 }
 
 function socketUrl(doc: string): string {
@@ -51,12 +40,13 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [role, setRole] = useState<Role | null>(null);
   const [me, setMe] = useState<Me | null>(null);
-  const [notice, setNotice] = useState<string | null>(takeLoginError);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    api.me().then(setMe, () => setMe({ authEnabled: false, user: null }));
+    api.me().then(setMe, () => setMe({ authEnabled: false, firebase: null, user: null }));
   }, []);
 
   useEffect(() => {
@@ -113,6 +103,19 @@ export function App() {
     }
   }
 
+  async function signIn() {
+    if (!me?.firebase) return;
+    setSigningIn(true);
+    setNotice(null);
+    try {
+      await api.signIn(await googleIdToken(me.firebase));
+      window.location.reload(); // reconnect with the new session cookie
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.message : signInErrorMessage(err));
+      setSigningIn(false);
+    }
+  }
+
   async function signOut() {
     await api.logout().catch(() => undefined);
     window.location.reload();
@@ -154,9 +157,9 @@ export function App() {
           </>
         ) : (
           me?.authEnabled && (
-            <a className="button" href={signInUrl(window.location)}>
-              Sign in with Google
-            </a>
+            <button type="button" disabled={signingIn} onClick={() => void signIn()}>
+              {signingIn ? 'Signing in…' : 'Sign in with Google'}
+            </button>
           )
         )}
       </header>
