@@ -395,3 +395,45 @@ if Docker cannot be queried.
   percent-encode them).
 - TLS is not terminated in this stack; production must sit behind an HTTPS proxy/load
   balancer (`wss://`).
+
+## P8 — CI (2026-12-06)
+
+**Actions verified** (GitHub API + each action's `action.yml` at the tag used):
+`actions/checkout@v7` (latest v7.0.1; input `persist-credentials`), `actions/setup-node@v7`
+(latest v7.2.0; inputs `node-version-file`, `cache`), `github/codeql-action/{init,analyze}@v4`
+(major tags v1–v4 exist; inputs `languages`, `build-mode`, `queries`, `category`).
+`docker compose up --wait --wait-timeout` checked with `docker compose up --help`.
+Dependabot keys (`directories`, `groups.*.dependency-type`, `ignore`, `update-types`
+values, the `docker-compose` ecosystem) checked against GitHub's options reference.
+
+**What was built**
+
+- `.github/workflows/ci.yml` — on push to `main` and pull requests; `cancel-in-progress`;
+  workflow permissions `contents: read` (CodeQL job adds `security-events: write`,
+  `actions: read`); `node-version-file: .nvmrc`, npm cache; checkout with
+  `persist-credentials: false`. Jobs: quality (lint, typecheck, unit tests, build,
+  `npm audit --omit=dev --audit-level=high`), integration (Postgres 16 service container),
+  docker (`cp .env.example .env`, `compose up --build --wait`, smoke, logs on failure,
+  `down -v` always), CodeQL (`javascript-typescript`, `security-extended`).
+- `.github/dependabot.yml` — npm (dev deps grouped), Dockerfiles, compose, actions.
+
+**Gate**
+
+- First run on `88fe079` (run 47648017625): quality ✓ 29 s, integration ✓ 37 s, docker +
+  smoke ✓ 1 m 9 s, **CodeQL ✗** — `Code scanning is not enabled for this repository`
+  (private repo without GitHub Code Security). Not worked around in the workflow; the user
+  chose to make the repository public. Before that, the whole git history was scanned for
+  secret-like files and token/password patterns (none found).
+- `gh repo edit --visibility public`, `gh run rerun --failed`, `gh run watch --exit-status`
+  → exit 0; `gh run view` → `run: success`, all four jobs `success`; code scanning alerts: 0.
+- Local `npm audit --omit=dev --audit-level=high` → `found 0 vulnerabilities`.
+
+**Dependabot**: it immediately opened PRs for TypeScript 7.0.2, `postgres` 16 → 19 and
+`nginx-unprivileged` 1.30 → 1.31 (mainline). All conflict with recorded decisions and their
+CI runs failed as expected. Added `ignore` rules (TypeScript `>=6.1.0`, Postgres majors,
+nginx minor/major) and closed the PRs with an explanation.
+
+**Known limitations**
+
+- Repository settings (private vulnerability reporting, branch protection) are not part of
+  the code; vulnerability reporting was enabled via the API, branch protection is not set.

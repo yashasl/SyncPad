@@ -8,6 +8,10 @@ updates:
       dev-dependencies:
         dependency-type: development
     open-pull-requests-limit: 10
+    ignore:
+      # typescript-eslint 8.x supports typescript <6.1.0 (see PROGRESS.md, P0).
+      - dependency-name: typescript
+        versions: ['>=6.1.0']
 
   - package-ecosystem: docker
     directories:
@@ -15,12 +19,20 @@ updates:
       - /apps/web
     schedule:
       interval: weekly
+    ignore:
+      # Stay on nginx's stable line (even minor); move to the next stable by hand.
+      - dependency-name: nginxinc/nginx-unprivileged
+        update-types: ['version-update:semver-minor', 'version-update:semver-major']
 
   # Image tags in docker-compose.yml (postgres:16).
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Postgres 16 is a fixed project decision; majors are upgraded deliberately.
+      - dependency-name: postgres
+        update-types: ['version-update:semver-major']
 
   - package-ecosystem: github-actions
     directory: /
