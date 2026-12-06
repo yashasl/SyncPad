@@ -64,3 +64,38 @@ Checked in `node_modules`: `eslint/config` exports `defineConfig` and `globalIgn
 - Docker daemon and `gh auth` still need to be set up by the user before P3 and P8.
 - SECURITY.md is a stub; private vulnerability reporting must be enabled in the GitHub repo
   settings for the reporting link to work.
+
+## P1 — CRDT core (2026-12-06)
+
+**What was built**: `packages/crdt/src/rga.ts` — `Id`, `Op`, `ROOT`, `MAX_N` (2^31 - 1),
+`MAX_PENDING` (10 000), `key`, `opKey`, `compare`, typed `CrdtError` (`INVALID_OP`,
+`N_OUT_OF_RANGE`, `PENDING_FULL`, `UNKNOWN_ID`), and class `Rga` with `apply`,
+`localInsert`, `localDelete`, `text`, `visibleIds`, `visibleCountThrough`, `has`, `clock`,
+`pendingCount`. No Node or browser APIs.
+
+**Decisions**
+
+- Pending ops are indexed by the key of the node they wait for. When a node is inserted, its
+  waiters are applied and any node they insert is processed the same way (a worklist that
+  runs until no progress). This gives the same result as "retry every buffered op until no
+  progress" but costs O(ops that became ready) instead of O(pending²) per apply.
+- `apply()` also rejects `ins` with `id.n <= parent.n`: an honest replica always has
+  `clock >= parent.n` before inserting, so this never rejects a real op, and it gives the
+  server a cheap sanity check.
+- `apply()` returns `'applied' | 'duplicate' | 'pending'` so the client and server can tell
+  what happened without inspecting state.
+- `ch.length === 1` is enforced; lone surrogates are allowed in the CRDT because a typed emoji
+  becomes two single-code-unit inserts (documented limitation from the fixed decisions).
+
+**Gate**
+
+- `npm test -w @syncpad/crdt` → `Test Files 1 passed (1)`, `Tests 18 passed (18)`
+  (worked example, duplicates, child-before-parent, delete-before-insert, tombstones, Lamport,
+  MAX_N/0/2^53 rejection, malformed ops, pending cap, 50 000-deep chain without recursion).
+- `npm run lint` → clean; `npm run typecheck` → exit 0; `npm run build` → exit 0 (tests are
+  excluded from `dist`).
+
+**Known limitations**
+
+- `text()`, `visibleIds()` and `localInsert/Delete` are O(document size including tombstones)
+  per call. Fine for the 200 000-op document cap; an indexed structure is future work.
