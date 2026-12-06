@@ -89,31 +89,35 @@ Open http://localhost:8080. A new document link is created for you; open the sam
 second tab (or send it to someone) to edit together. Stop with `docker compose down`
 (add `-v` to delete the data).
 
-## Sign in with Google (optional)
+## Sign in with Google (optional, via Firebase)
 
-Without Google credentials SyncPad runs in link-only mode (v0.1). With them, users can sign
-in, create **private documents**, and share them by email as **editor** or **viewer**, or
-open them to "anyone with the link" (view or edit).
+Without Firebase settings SyncPad runs in link-only mode (v0.1). With them, users sign in with
+Google through Firebase Authentication, create **private documents**, and share them by email
+as **editor** or **viewer**, or open them to "anyone with the link" (view or edit).
 
-1. In the [Google Cloud console](https://console.cloud.google.com/apis/credentials),
-   configure the **OAuth consent screen** (External; add yourself as a test user while the
-   app is in testing).
-2. Create credentials → **OAuth client ID** → **Web application**.
-3. Add this **authorized redirect URI** exactly:
-   `http://localhost:8080/api/auth/google/callback`
-   (for dev mode also `http://localhost:5173/api/auth/google/callback`).
-4. Put the values in your local `.env` (never commit it):
+1. In the [Firebase console](https://console.firebase.google.com/), open your project →
+   **Build → Authentication → Sign-in method** and enable **Google**.
+2. **Authentication → Settings → Authorized domains**: `localhost` is there by default; add your
+   production domain when you deploy.
+3. **Project settings → General → Your apps → Web app** shows a config like
+   `const firebaseConfig = { apiKey, authDomain, projectId, ... }`. Copy three values into your
+   local `.env` (they are public identifiers, not secrets; SyncPad does not use Analytics):
 
    ```sh
    PUBLIC_URL=http://localhost:8080
-   GOOGLE_CLIENT_ID=<your client id>.apps.googleusercontent.com
-   GOOGLE_CLIENT_SECRET=<your client secret>
+   FIREBASE_PROJECT_ID=<projectId>
+   FIREBASE_API_KEY=<apiKey>
+   FIREBASE_AUTH_DOMAIN=<authDomain>      # e.g. <projectId>.firebaseapp.com
    ```
 
-5. `docker compose up --build`, open http://localhost:8080 and click **Sign in with Google**.
+4. `docker compose up -d --build`, open http://localhost:8080 and click **Sign in with Google**.
 
-People must sign in once before they can be invited by email. In production `PUBLIC_URL`
-must be your https origin (cookies are then `Secure`) and registered in Google.
+How it works: the browser loads the Firebase SDK only when you click sign-in, shows Google's
+popup, and sends the resulting Firebase ID token once to `POST /api/auth/firebase`. The server
+verifies it against Google's published certificates (RS256, issuer, audience = project id,
+expiry, recent sign-in, verified email, Google provider) and sets SyncPad's own HttpOnly
+session cookie; Firebase is then signed out in the browser. People must sign in once before
+they can be invited by email. In production `PUBLIC_URL` must be your https origin.
 
 ## Development
 
@@ -137,13 +141,13 @@ Then open http://localhost:5173.
 
 ## Tests
 
-| Command                                                | What it runs                                                                                                                                                                                                          |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm test`                                             | Unit tests: CRDT (incl. seeded convergence), server config/protocol/limits, web sync client (fake WebSocket)                                                                                                          |
-| `npm run test:integration`                             | Server against a real Postgres: sync, paging, reconnects, every adversarial case. Needs `TEST_DATABASE_URL` pointing at a role that can `CREATE DATABASE`, e.g. `postgres://postgres:devonly@127.0.0.1:5432/postgres` |
-| `npm run smoke`                                        | End-to-end checks through http://localhost:8080 against `docker compose up`                                                                                                                                           |
-| `npm run smoke:auth`                                   | Sign-in flow, roles, CSRF and IDOR through the Docker stack with a fake OpenID provider; start the stack with `docker compose -f docker-compose.yml -f docker-compose.auth-test.yml up --build -d --wait`             |
-| `npm run lint` / `npm run typecheck` / `npm run build` | ESLint + Prettier, strict TypeScript, ordered build (crdt → server → web)                                                                                                                                             |
+| Command                                                | What it runs                                                                                                                                                                                                                          |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm test`                                             | Unit tests: CRDT (incl. seeded convergence), server config/protocol/limits, web sync client (fake WebSocket)                                                                                                                          |
+| `npm run test:integration`                             | Server against a real Postgres: sync, paging, reconnects, every adversarial case. Needs `TEST_DATABASE_URL` pointing at a role that can `CREATE DATABASE`, e.g. `postgres://postgres:devonly@127.0.0.1:5432/postgres`                 |
+| `npm run smoke`                                        | End-to-end checks through http://localhost:8080 against `docker compose up`                                                                                                                                                           |
+| `npm run smoke:auth`                                   | Firebase sign-in exchange, roles, CSRF and IDOR through the Docker stack using a fake Firebase certificate endpoint; start the stack with `docker compose -f docker-compose.yml -f docker-compose.auth-test.yml up --build -d --wait` |
+| `npm run lint` / `npm run typecheck` / `npm run build` | ESLint + Prettier, strict TypeScript, ordered build (crdt → server → web)                                                                                                                                                             |
 
 Extra convergence seeds: `CRDT_SEEDS=7,8,9 npm test -w @syncpad/crdt`.
 
@@ -176,7 +180,8 @@ edit". Serve it over HTTPS in production.
 - Rate limits are in memory and per server process; a single server instance is assumed.
 - Anonymous documents can be read and edited by anyone with the link.
 - People must sign in once before they can be invited by email.
-- Sign-ins in progress are kept in memory (lost on restart; one server process).
+- Sign-in requires Google via Firebase; the strict CSP is widened only for Firebase
+  (`apis.google.com`, the Identity Toolkit/Secure Token APIs, `*.firebaseapp.com`).
 - TLS is not terminated by the bundled stack; put it behind an HTTPS proxy in production.
 
 See [PROGRESS.md](PROGRESS.md) for the full build log, decisions and verification results.
@@ -185,7 +190,7 @@ See [PROGRESS.md](PROGRESS.md) for the full build log, decisions and verificatio
 
 - Snapshots / history compaction.
 - Presence and remote cursors.
-- More identity providers (GitHub, Microsoft) and enterprise SSO.
+- More identity providers through Firebase (GitHub, Microsoft) and enterprise SSO.
 - Ownership transfer and pending invites for people who have not signed in yet.
 - Rich text.
 - Horizontal scaling (shared pub/sub, e.g. Redis) and hosting with continuous deployment.

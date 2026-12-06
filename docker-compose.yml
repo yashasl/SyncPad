@@ -40,10 +40,11 @@ services:
       MAX_OPS_PER_DOC: ${MAX_OPS_PER_DOC:-200000}
       MAX_NEW_DOCS_PER_IP_PER_HOUR: ${MAX_NEW_DOCS_PER_IP_PER_HOUR:-30}
       DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-5000}
-      # Sign in with Google (empty = accounts disabled, link-only v0.1 mode).
+      # Sign in with Google via Firebase (empty = accounts disabled, link-only v0.1 mode).
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+      FIREBASE_API_KEY: ${FIREBASE_API_KEY:-}
+      FIREBASE_AUTH_DOMAIN: ${FIREBASE_AUTH_DOMAIN:-}
       MAX_LOGINS_PER_IP_PER_10_MIN: ${MAX_LOGINS_PER_IP_PER_10_MIN:-20}
     depends_on:
       postgres:

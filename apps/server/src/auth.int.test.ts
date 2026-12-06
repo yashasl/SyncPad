@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { startFakeOidc, type FakeOidc, type TokenOverrides } from '../../../scripts/fake-oidc.mjs';
+import {
+  startFakeFirebase,
+  type FakeFirebase,
+  type TokenOverrides,
+} from '../../../scripts/fake-firebase.mjs';
 import type { Config } from './config.js';
 import type { Logger } from './logger.js';
 import { migrate } from './migrate.js';
@@ -18,7 +22,7 @@ import {
 } from './test-server.js';
 
 let db: TempDatabase;
-let fake: FakeOidc;
+let fake: FakeFirebase;
 const servers: TestServer[] = [];
 const clients: TestClient[] = [];
 
@@ -27,7 +31,7 @@ beforeAll(async () => {
   const pool = new Pool({ connectionString: db.url, max: 1 });
   await migrate(pool);
   await pool.end();
-  fake = await startFakeOidc();
+  fake = await startFakeFirebase();
 });
 
 afterEach(async () => {
@@ -53,11 +57,11 @@ async function stack(overrides: Partial<Config> = {}, logger?: Logger): Promise<
     {
       publicUrl: base,
       allowedOrigins: new Set([ORIGIN, base]),
-      oidc: {
-        issuer: fake.issuer,
-        clientId: fake.clientId,
-        clientSecret: fake.clientSecret,
-        allowInsecure: true,
+      firebase: {
+        projectId: fake.projectId,
+        apiKey: 'AIzaFakeKeyForTests_0123456789',
+        authDomain: `${fake.projectId}.firebaseapp.com`,
+        certsUrl: fake.certsUrl,
       },
       ...overrides,
     },
@@ -67,7 +71,7 @@ async function stack(overrides: Partial<Config> = {}, logger?: Logger): Promise<
   return { s, base };
 }
 
-/** A minimal browser: cookie jar, manual redirects. */
+/** A minimal browser: cookie jar, same-origin JSON requests. */
 class Browser {
   readonly cookies = new Map<string, string>();
 
@@ -85,31 +89,10 @@ class Browser {
       const [pair] = sc.split(';');
       const i = (pair as string).indexOf('=');
       const name = (pair as string).slice(0, i);
-      const value = (pair as string).slice(i + 1);
       if (/max-age=0/i.test(sc)) this.cookies.delete(name);
-      else this.cookies.set(name, value);
+      else this.cookies.set(name, (pair as string).slice(i + 1));
     }
     return res;
-  }
-
-  /** Runs the whole redirect dance; returns the callback URL and the final redirect. */
-  async login(
-    email: string,
-    opts: { returnTo?: string; overrides?: TokenOverrides; tamper?: (u: URL) => void } = {},
-  ): Promise<{ callback: URL; final: Response }> {
-    const start = await this.fetch(
-      `/api/auth/google/start?return=${encodeURIComponent(opts.returnTo ?? '/')}`,
-    );
-    expect(start.status).toBe(302);
-    const authorize = new URL(start.headers.get('location') as string);
-    expect(authorize.origin).toBe(fake.issuer);
-    authorize.searchParams.set('login_hint', email);
-    const approved = await fetch(authorize, { redirect: 'manual' });
-    const callback = new URL(approved.headers.get('location') as string);
-    opts.tamper?.(callback);
-    if (opts.overrides) fake.next(opts.overrides);
-    const final = await this.fetch(callback.href);
-    return { callback, final };
   }
 
   json(path: string, method: string, body: unknown, headers: Record<string, string> = {}) {
@@ -120,16 +103,17 @@ class Browser {
     });
   }
 
-  async me(): Promise<{ authEnabled: boolean; user: { email: string } | null }> {
+  /** What the web app does after the Firebase popup: send the ID token once. */
+  async login(email: string, overrides?: TokenOverrides): Promise<Response> {
+    return this.json('/api/auth/firebase', 'POST', { idToken: await fake.mint(email, overrides) });
+  }
+
+  async me(): Promise<{ authEnabled: boolean; firebase: unknown; user: { email: string } | null }> {
     return (await (await this.fetch('/api/me')).json()) as never;
   }
 
   join(st: Stack, doc: string) {
     return joinWith(st, doc, this.cookieHeader());
-  }
-
-  open(st: Stack, doc: string) {
-    return openWith(st, doc, this.cookieHeader());
   }
 }
 
@@ -155,8 +139,7 @@ const roleOf = (c: TestClient) =>
 
 async function signedIn(st: Stack, email: string): Promise<Browser> {
   const b = new Browser(st.base);
-  const { final } = await b.login(email);
-  expect(final.headers.get('location')).toBe('/');
+  expect((await b.login(email)).status).toBe(200);
   return b;
 }
 
@@ -172,101 +155,136 @@ async function count(st: Stack, sql: string, params: unknown[]): Promise<number>
 }
 
 const email = () => `user-${randomUUID().slice(0, 8)}@example.test`;
+const nowSec = () => Math.floor(Date.now() / 1000);
 
-describe('sign-in with an OpenID Connect provider', () => {
-  it('signs in, sets a hardened session cookie and stores only its hash', async () => {
+describe('Firebase sign-in', () => {
+  it('exchanges a valid ID token for a hardened session cookie and stores only its hash', async () => {
     const st = await stack();
     const b = new Browser(st.base);
-    expect(await b.me()).toEqual({ authEnabled: true, user: null });
-    const who = email();
-    const { final } = await b.login(who, { returnTo: '/?doc=abc' });
-    expect(final.status).toBe(302);
-    expect(final.headers.get('location')).toBe('/?doc=abc');
+    const me0 = await b.me();
+    expect(me0.authEnabled).toBe(true);
+    expect(me0.firebase).toEqual({
+      apiKey: 'AIzaFakeKeyForTests_0123456789',
+      authDomain: `${fake.projectId}.firebaseapp.com`,
+      projectId: fake.projectId,
+    });
+    expect(me0.user).toBeNull();
 
-    const set = final.headers.getSetCookie().find((c) => c.startsWith('syncpad_session='));
+    const who = email();
+    const res = await b.login(who);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ user: { email: who, name: who.split('@')[0] } });
+    const set = res.headers.getSetCookie().find((c) => c.startsWith('syncpad_session='));
     expect(set).toMatch(/; Path=\//);
     expect(set).toMatch(/; Max-Age=604800/);
     expect(set).toMatch(/; HttpOnly/);
     expect(set).toMatch(/; SameSite=Lax/);
-    expect(set).not.toMatch(/Secure/); // http://localhost; Secure is set when PUBLIC_URL is https
-
+    expect(set).not.toMatch(/Secure/);
     expect((await b.me()).user?.email).toBe(who);
+
     const token = b.cookies.get('syncpad_session') as string;
-    expect(token.length).toBeGreaterThanOrEqual(43); // 32 random bytes, base64url
-    const { rows } = await st.s.pool.query<{ token_hash: Buffer; days: number }>(
-      `SELECT s.token_hash, extract(epoch FROM s.expires_at - now()) / 86400 AS days
-         FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.email = $1`,
+    const { rows } = await st.s.pool.query<{ token_hash: Buffer; issuer: string; subject: string }>(
+      `SELECT s.token_hash, u.issuer, u.subject FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE u.email = $1`,
       [who],
     );
     expect(rows).toHaveLength(1);
     expect(rows[0]?.token_hash.equals(createHash('sha256').update(token).digest())).toBe(true);
-    expect(Number(rows[0]?.days)).toBeGreaterThan(6.99);
-    expect(Number(rows[0]?.days)).toBeLessThanOrEqual(7);
+    expect(rows[0]?.issuer).toBe(`https://securetoken.google.com/${fake.projectId}`);
+    expect(rows[0]?.subject).toBe(`uid-${who}`);
   });
 
   it('marks the cookie Secure when PUBLIC_URL is https', async () => {
     const st = await stack({ publicUrl: 'https://pad.example.test' });
-    const start = await fetch(`${st.s.base}/api/auth/google/start`, { redirect: 'manual' });
-    expect(start.headers.getSetCookie()[0]).toMatch(/; Secure/);
+    const b = new Browser(st.base);
+    const res = await b.login(email());
+    expect(res.headers.getSetCookie()[0]).toMatch(/; Secure/);
   });
 
-  it('never redirects off-site after login', async () => {
-    const st = await stack();
-    for (const evil of ['//evil.example/x', 'https://evil.example', '/\\evil.example']) {
-      const { final } = await new Browser(st.base).login(email(), { returnTo: evil });
-      expect(final.headers.get('location')).toBe('/');
-    }
-  });
-
-  it.each<[string, { overrides?: TokenOverrides; tamper?: (u: URL) => void }]>([
-    ['a forged state', { tamper: (u) => u.searchParams.set('state', 'forged') }],
-    ['a wrong nonce', { overrides: { nonce: 'not-the-nonce' } }],
-    ['a missing nonce', { overrides: { nonce: null } }],
-    ['a token signed by another key', { overrides: { wrongKey: true } }],
-    ['a token for another client (aud)', { overrides: { aud: 'someone-else' } }],
-    ['a token from another issuer', { overrides: { iss: 'https://evil.example' } }],
-    ['an expired token', { overrides: { exp: Math.floor(Date.now() / 1000) - 3600 } }],
-    ['an unverified email', { overrides: { email_verified: false } }],
-  ])('rejects %s', async (_name, opts) => {
+  it.each<[string, TokenOverrides]>([
+    ['a token signed by a key Google does not publish', { wrongKey: true }],
+    ['an unknown key id', { kid: 'not-a-google-kid' }],
+    ['an HS256 token (algorithm confusion)', { alg: 'HS256' }],
+    ['a token for another project (aud)', { aud: 'someone-elses-project' }],
+    ['a token from another issuer', { iss: 'https://evil.example' }],
+    ['an expired token', { exp: nowSec() - 60, iat: nowSec() - 3700 }],
+    ['an iat in the future', { iat: nowSec() + 600 }],
+    ['an auth_time in the future', { auth_time: nowSec() + 600 }],
+    ['a sign-in older than 5 minutes', { auth_time: nowSec() - 600 }],
+    ['an empty subject', { sub: '' }],
+    ['an unverified email', { email_verified: false }],
+    ['a non-Google provider', { provider: 'password' }],
+  ])('rejects %s', async (_name, overrides) => {
     const st = await stack();
     const b = new Browser(st.base);
-    const { final } = await b.login(email(), opts);
-    expect(final.headers.get('location')).toBe('/?login=failed');
+    const res = await b.login(email(), overrides);
+    expect(res.status).toBe(401);
     expect(b.cookies.has('syncpad_session')).toBe(false);
     expect((await b.me()).user).toBeNull();
   });
 
-  it('rejects a callback from a browser that did not start the login (login CSRF)', async () => {
+  it('rejects a token with alg "none"', async () => {
     const st = await stack();
-    const attacker = new Browser(st.base);
-    const { callback } = await attacker.login(email(), { tamper: () => undefined }).catch(() => {
-      throw new Error('setup failed');
+    const good = await fake.mint(email());
+    const [, payload] = good.split('.');
+    const header = Buffer.from(JSON.stringify({ alg: 'none', kid: 'fake-kid-1' })).toString(
+      'base64url',
+    );
+    const res = await new Browser(st.base).json('/api/auth/firebase', 'POST', {
+      idToken: `${header}.${payload as string}.`,
     });
-    // The attacker's (already used) callback URL is replayed in the victim's browser.
-    const victim = new Browser(st.base);
-    const res = await victim.fetch(callback.href);
-    expect(res.headers.get('location')).toBe('/?login=failed');
-    expect((await victim.me()).user).toBeNull();
+    expect(res.status).toBe(401);
   });
 
-  it('accepts each authorization response only once', async () => {
+  it('validates the request body', async () => {
     const st = await stack();
     const b = new Browser(st.base);
-    const { callback } = await b.login(email());
-    const again = new Browser(st.base);
-    again.cookies.set('syncpad_login', 'replayed');
-    expect((await again.fetch(callback.href)).headers.get('location')).toBe('/?login=failed');
+    expect((await b.json('/api/auth/firebase', 'POST', {})).status).toBe(400);
+    expect((await b.json('/api/auth/firebase', 'POST', { idToken: 5 })).status).toBe(400);
+    expect(
+      (await b.json('/api/auth/firebase', 'POST', { idToken: 'x'.repeat(30), extra: 1 })).status,
+    ).toBe(400);
+    expect(
+      (await b.json('/api/auth/firebase', 'POST', { idToken: 'not.a.jwt.at.all' })).status,
+    ).toBe(400);
+    expect(
+      (await b.json('/api/auth/firebase', 'POST', { idToken: 'xxxxxxxxxxxxxxxxxxxxxxxx' })).status,
+    ).toBe(401);
+  });
+
+  it('requires an allowed Origin and JSON for the token exchange (login CSRF)', async () => {
+    const st = await stack();
+    const b = new Browser(st.base);
+    const idToken = await fake.mint(email());
+    const noOrigin = await b.fetch('/api/auth/firebase', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    });
+    expect(noOrigin.status).toBe(403);
+    expect(
+      (await b.json('/api/auth/firebase', 'POST', { idToken }, { Origin: 'https://evil.example' }))
+        .status,
+    ).toBe(403);
+    expect(
+      (await b.json('/api/auth/firebase', 'POST', { idToken }, { 'Content-Type': 'text/plain' }))
+        .status,
+    ).toBe(415);
+    expect(b.cookies.has('syncpad_session')).toBe(false);
+  });
+
+  it('caches Google certificates instead of fetching them per sign-in', async () => {
+    const st = await stack();
+    const before = fake.certFetches;
+    for (let i = 0; i < 3; i++) await signedIn(st, email());
+    expect(fake.certFetches - before).toBe(1);
   });
 
   it('rate limits sign-in attempts per IP', async () => {
     const st = await stack({ maxLoginsPerIpPer10Min: 3 });
     const statuses = [];
-    for (let i = 0; i < 4; i++) {
-      statuses.push(
-        (await fetch(`${st.s.base}/api/auth/google/start`, { redirect: 'manual' })).status,
-      );
-    }
-    expect(statuses).toEqual([302, 302, 302, 429]);
+    for (let i = 0; i < 4; i++) statuses.push((await new Browser(st.base).login(email())).status);
+    expect(statuses).toEqual([200, 200, 200, 429]);
   });
 
   it('ignores an expired session', async () => {
@@ -286,29 +304,28 @@ describe('sign-in with an OpenID Connect provider', () => {
     const doc = await newDoc(b);
     const c = await b.join(st, doc);
     expect(roleOf(c)).toBe('owner');
+    const token = b.cookies.get('syncpad_session') as string;
     const r = await b.json('/api/logout', 'POST', {});
     expect(r.status).toBe(204);
     expect(b.cookies.has('syncpad_session')).toBe(false);
     expect((await c.closed).code).toBe(1000);
-    expect(await count(st, 'SELECT count(*)::int AS n FROM sessions', [])).toBe(
-      await count(
-        st,
-        "SELECT count(*)::int AS n FROM sessions WHERE expires_at > now() - interval '1 day'",
-        [],
-      ),
-    );
+    const hash = createHash('sha256').update(token).digest();
+    expect(
+      await count(st, 'SELECT count(*)::int AS n FROM sessions WHERE token_hash = $1', [hash]),
+    ).toBe(0);
     expect((await b.me()).user).toBeNull();
   });
 
-  it('reports sign-in as disabled when no client is configured', async () => {
-    const st = await stack({ oidc: null });
-    expect(await new Browser(st.base).me()).toEqual({ authEnabled: false, user: null });
-    expect((await fetch(`${st.s.base}/api/auth/google/start`, { redirect: 'manual' })).status).toBe(
+  it('reports sign-in as disabled when Firebase is not configured', async () => {
+    const st = await stack({ firebase: null });
+    const b = new Browser(st.base);
+    expect(await b.me()).toEqual({ authEnabled: false, firebase: null, user: null });
+    expect((await b.json('/api/auth/firebase', 'POST', { idToken: 'x'.repeat(30) })).status).toBe(
       404,
     );
   });
 
-  it('never logs session tokens, emails or document ids', async () => {
+  it('never logs session tokens, ID tokens, emails or document ids', async () => {
     const lines: string[] = [];
     const capture: Logger = {
       info: (m, f) => lines.push(JSON.stringify({ m, f })),
@@ -317,17 +334,19 @@ describe('sign-in with an OpenID Connect provider', () => {
     };
     const st = await stack({}, capture);
     const who = email();
-    const b = await signedIn(st, who);
+    const idToken = await fake.mint(who);
+    const b = new Browser(st.base);
+    expect((await b.json('/api/auth/firebase', 'POST', { idToken })).status).toBe(200);
     const doc = await newDoc(b);
     const c = await b.join(st, doc);
     c.send(ins(c.clientId, 1, ROOT_ID, 'x'));
     await c.waitForSeen(1);
-    await new Browser(st.base).login(email(), { overrides: { wrongKey: true } });
+    await new Browser(st.base).login(email(), { wrongKey: true });
     expect(lines.length).toBeGreaterThan(0);
     const all = lines.join('\n');
-    expect(all).not.toContain(b.cookies.get('syncpad_session'));
-    expect(all).not.toContain(who);
-    expect(all).not.toContain(doc);
+    for (const secret of [b.cookies.get('syncpad_session') as string, idToken, who, doc]) {
+      expect(all).not.toContain(secret);
+    }
   });
 });
 
@@ -335,15 +354,12 @@ describe('CSRF on state-changing API requests', () => {
   it('requires an allowed Origin and a JSON content type', async () => {
     const st = await stack();
     const b = await signedIn(st, email());
-    expect(
-      (
-        await b.fetch('/api/docs', {
-          method: 'POST',
-          body: '{}',
-          headers: { 'Content-Type': 'application/json' },
-        })
-      ).status,
-    ).toBe(403);
+    const plain = await b.fetch('/api/docs', {
+      method: 'POST',
+      body: '{}',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    expect(plain.status).toBe(403);
     expect((await b.json('/api/docs', 'POST', {}, { Origin: 'https://evil.example' })).status).toBe(
       403,
     );
@@ -436,9 +452,8 @@ describe('roles and link access', () => {
     const st = await stack();
     const alice = await signedIn(st, email());
     const doc = await newDoc(alice);
-    expect(
-      (await alice.json(`/api/docs/${doc}/link-access`, 'PUT', { linkAccess: 'view' })).status,
-    ).toBe(200);
+    const r = await alice.json(`/api/docs/${doc}/link-access`, 'PUT', { linkAccess: 'view' });
+    expect(r.status).toBe(200);
     const anon = await joinWith(st, doc);
     expect(roleOf(anon)).toBe('viewer');
     await alice.json(`/api/docs/${doc}/link-access`, 'PUT', { linkAccess: 'none' });

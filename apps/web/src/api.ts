@@ -3,8 +3,16 @@
 export type Role = 'owner' | 'editor' | 'viewer';
 export type LinkAccess = 'none' | 'view' | 'edit';
 
+/** Public Firebase web config served by the server (not secrets). */
+export interface FirebaseWebConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+}
+
 export interface Me {
   authEnabled: boolean;
+  firebase: FirebaseWebConfig | null;
   user: { email: string; name: string | null } | null;
 }
 
@@ -42,6 +50,11 @@ export function createApi(fetchImpl: Fetch = (...args) => fetch(...args)) {
 
   return {
     me: () => call<Me>('GET', '/api/me'),
+    /** Exchanges a Firebase ID token for a SyncPad session cookie. */
+    signIn: (idToken: string) =>
+      call<{ user: { email: string; name: string | null } }>('POST', '/api/auth/firebase', {
+        idToken,
+      }),
     logout: () => call<void>('POST', '/api/logout', {}),
     createDoc: () => call<{ id: string }>('POST', '/api/docs', {}),
     sharing: (doc: string) => call<Sharing>('GET', `/api/docs/${encodeURIComponent(doc)}/members`),
@@ -53,8 +66,3 @@ export function createApi(fetchImpl: Fetch = (...args) => fetch(...args)) {
 }
 
 export type Api = ReturnType<typeof createApi>;
-
-/** Where the sign-in button points; returns here afterwards. */
-export function signInUrl(location: { pathname: string; search: string }): string {
-  return `/api/auth/google/start?return=${encodeURIComponent(location.pathname + location.search)}`;
-}

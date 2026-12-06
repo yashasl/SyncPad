@@ -1,11 +1,13 @@
 // End-to-end sign-in smoke test against the Docker stack started with the auth-test override:
 //   docker compose -f docker-compose.yml -f docker-compose.auth-test.yml up --build -d --wait
 //   npm run smoke:auth
-// It runs the fake OpenID provider on the host (port 9000) in this process. The server
-// container reaches it as host.docker.internal; this "browser" reaches it as localhost.
+// It runs a fake Firebase certificate endpoint on the host (port 9000) in this process; the
+// server container fetches it as host.docker.internal. Tokens are minted the way Firebase
+// shapes them and exchanged at POST /api/auth/firebase, exactly like the web app does after
+// the Google popup.
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
-import { startFakeOidc } from './fake-oidc.mjs';
+import { startFakeFirebase } from './fake-firebase.mjs';
 
 const BASE = process.env.SMOKE_BASE ?? 'http://localhost:8080';
 const WS_BASE = BASE.replace(/^http/, 'ws');
@@ -47,18 +49,6 @@ class Browser {
   async me() {
     return (await this.fetch('/api/me')).json();
   }
-
-  async login(email, tamper) {
-    const start = await this.fetch('/api/auth/google/start?return=%2F');
-    const authorize = new URL(start.headers.get('location'));
-    authorize.searchParams.set('login_hint', email);
-    const approved = await fetch(authorize, { redirect: 'manual' });
-    const callback = new URL(approved.headers.get('location'));
-    tamper?.(callback);
-    // The callback is served by our app; route it through the public origin.
-    const final = await this.fetch(`${callback.pathname}${callback.search}`);
-    return { start, final };
-  }
 }
 
 /** Opens /ws with the browser's cookies, sends hello, collects frames until close/timeout. */
@@ -93,34 +83,42 @@ const errorIn = (frames) => frames.find((f) => f.type === 'error')?.code ?? null
 const opsIn = (frames) =>
   frames.flatMap((f) => (f.type === 'history' ? f.ops : f.type === 'op' ? [f] : []));
 
-const fake = await startFakeOidc({
-  port: 9000,
-  host: '0.0.0.0',
-  issuer: 'http://host.docker.internal:9000',
-  authorizeBase: 'http://localhost:9000',
-});
+const fake = await startFakeFirebase({ port: 9000, host: '0.0.0.0', projectId: 'syncpad-smoke' });
 
 try {
   const alice = new Browser();
+  const me0 = await alice.me();
   check(
-    'sign-in is enabled and nobody is signed in',
-    JSON.stringify(await alice.me()) === '{"authEnabled":true,"user":null}',
+    'sign-in is enabled and the public Firebase config is served',
+    me0.authEnabled === true &&
+      me0.user === null &&
+      me0.firebase?.projectId === 'syncpad-smoke' &&
+      me0.firebase?.authDomain === 'syncpad-smoke.firebaseapp.com',
   );
 
   const aliceEmail = `alice-${randomUUID().slice(0, 6)}@example.test`;
-  const { start, final } = await alice.login(aliceEmail);
+  const signedIn = await alice.json('/api/auth/firebase', 'POST', {
+    idToken: await fake.mint(aliceEmail),
+  });
+  const set = signedIn.headers.getSetCookie().find((c) => c.startsWith('syncpad_session=')) ?? '';
   check(
-    'start redirects to the provider',
-    start.status === 302 &&
-      start.headers.get('location').startsWith('http://localhost:9000/authorize?'),
-  );
-  const set = final.headers.getSetCookie().find((c) => c.startsWith('syncpad_session=')) ?? '';
-  check(
-    'callback sets an HttpOnly SameSite=Lax session cookie',
-    /HttpOnly/.test(set) && /SameSite=Lax/.test(set) && /Max-Age=604800/.test(set),
+    'a valid Firebase ID token gets an HttpOnly SameSite=Lax session cookie',
+    signedIn.status === 200 &&
+      /HttpOnly/.test(set) &&
+      /SameSite=Lax/.test(set) &&
+      /Max-Age=604800/.test(set),
     set.replace(/=[^;]+/, '=<redacted>'),
   );
   check('signed in as alice', (await alice.me()).user?.email === aliceEmail);
+
+  const forged = await new Browser().json('/api/auth/firebase', 'POST', {
+    idToken: await fake.mint('eve@example.test', { wrongKey: true }),
+  });
+  check('a token signed by an unknown key is rejected', forged.status === 401);
+  const otherProject = await new Browser().json('/api/auth/firebase', 'POST', {
+    idToken: await fake.mint('eve@example.test', { aud: 'another-project' }),
+  });
+  check('a token for another Firebase project is rejected', otherProject.status === 401);
 
   check(
     'POST /api/docs without Origin is blocked (CSRF)',
@@ -155,7 +153,7 @@ try {
 
   const bob = new Browser();
   const bobEmail = `bob-${randomUUID().slice(0, 6)}@example.test`;
-  await bob.login(bobEmail);
+  await bob.json('/api/auth/firebase', 'POST', { idToken: await fake.mint(bobEmail) });
   check(
     "IDOR: bob cannot read alice's members",
     (await bob.fetch(`/api/docs/${doc}/members`)).status === 404,
@@ -175,11 +173,6 @@ try {
       errorIn(b.frames) === 'FORBIDDEN' &&
       b.closeCode === 1008,
   );
-
-  const forged = await new Browser().login(`eve-${randomUUID().slice(0, 6)}@example.test`, (u) =>
-    u.searchParams.set('state', 'forged'),
-  );
-  check('forged state is rejected', forged.final.headers.get('location') === '/?login=failed');
 
   const out = await alice.json('/api/logout', 'POST', {});
   check('logout clears the session', out.status === 204 && (await alice.me()).user === null);

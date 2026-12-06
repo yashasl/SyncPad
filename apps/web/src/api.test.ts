@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ApiError, createApi, signInUrl } from './api.js';
+import { ApiError, createApi } from './api.js';
 
 interface Call {
   url: string;
@@ -40,9 +40,11 @@ describe('api client', () => {
     await expect(createApi(fakeFetch(204, null).impl).logout()).resolves.toBeUndefined();
   });
 
-  it('builds a sign-in URL that returns to the current page', () => {
-    expect(signInUrl({ pathname: '/', search: '?doc=abc' })).toBe(
-      '/api/auth/google/start?return=%2F%3Fdoc%3Dabc',
-    );
+  it('posts the Firebase ID token to the exchange endpoint', async () => {
+    const f = fakeFetch(200, { user: { email: 'a@example.test', name: null } });
+    await createApi(f.impl).signIn('header.payload.signature');
+    expect(f.calls[0]?.url).toBe('/api/auth/firebase');
+    expect(f.calls[0]?.init.method).toBe('POST');
+    expect(f.calls[0]?.init.body).toBe('{"idToken":"header.payload.signature"}');
   });
 });

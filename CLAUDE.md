@@ -10,10 +10,13 @@ Local notes:
 - Workspace packages expose TypeScript sources through the custom export condition
   `@syncpad/source` (used by typecheck, Vitest, tsx and Vite). Production builds resolve the
   compiled `dist/` output instead, so `npm run build` must build `@syncpad/crdt` first.
-- P10 decision (user, 2026-12-06): sign-in is **Google OpenID Connect only** (no passwords, no
-  argon2). Everything else in P10 is as specified. Automated tests use the fake provider in
-  `scripts/fake-oidc.mjs`; real Google sign-in is verified manually. This overrides "OAuth/SSO"
-  in section 7 for this feature only.
+- Auth decision (user, 2026-12-06, v0.3): sign-in is **Google through Firebase Authentication**
+  only (no passwords, no direct OAuth client). The browser uses `@firebase/app` +
+  `@firebase/auth` (not the `firebase` umbrella package, which pulls in Firestore/gRPC with
+  high-severity advisories); the server verifies Firebase ID tokens with `jose` against
+  Google's X.509 certificates. CSP is widened only for Firebase (see SECURITY.md). Tests use
+  `scripts/fake-firebase.mjs`; real Google sign-in is verified manually. This overrides
+  "OAuth/SSO" in section 7 and `connect-src 'self'` in 4.5 for this feature only.
 - TypeScript is pinned to 6.0.x because typescript-eslint 8.x supports `typescript <6.1.0`
   (see PROGRESS.md, P0).
 

@@ -1,14 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Accounts, EmailInUseError, SESSION_TTL_MS, type Session } from './accounts.js';
-import { LOGIN_TTL_MS, LoginError, type OidcLogin } from './auth.js';
+import { TokenError, type FirebaseTokenVerifier } from './firebase.js';
 import type { Config } from './config.js';
 import type { SlidingWindowCounter } from './limits.js';
 import { errorFields, type Logger } from './logger.js';
 import { isUuid } from './protocol.js';
 
 export const SESSION_COOKIE = 'syncpad_session';
-export const LOGIN_COOKIE = 'syncpad_login';
 const MAX_BODY_BYTES = 16 * 1024;
 
 export function parseCookies(header: string | undefined): Map<string, string> {
@@ -35,7 +34,8 @@ class HttpError extends Error {
 export interface ApiDeps {
   config: Config;
   accounts: Accounts;
-  login: OidcLogin | null;
+  /** null when Firebase sign-in is not configured. */
+  firebase: FirebaseTokenVerifier | null;
   newDocs: SlidingWindowCounter;
   logins: SlidingWindowCounter;
   log: Logger;
@@ -66,15 +66,6 @@ export function createApi(deps: ApiDeps) {
       ...headers,
     });
     res.end(body === undefined ? undefined : JSON.stringify(body));
-  }
-
-  function redirect(res: ServerResponse, location: string, setCookies: string[]): void {
-    res.writeHead(302, {
-      Location: location,
-      'Cache-Control': 'no-store',
-      'Set-Cookie': setCookies,
-    });
-    res.end();
   }
 
   async function sessionOf(req: IncomingMessage): Promise<Session | null> {
@@ -151,44 +142,54 @@ export function createApi(deps: ApiDeps) {
 
     if (pathname === '/api/me' && method === 'GET') {
       const s = await sessionOf(req);
+      const fb = config.firebase;
       return send(res, 200, {
-        authEnabled: deps.login !== null,
+        authEnabled: fb !== null,
+        // Public web config for the Firebase SDK in the browser (not secrets).
+        firebase: fb
+          ? { apiKey: fb.apiKey, authDomain: fb.authDomain, projectId: fb.projectId }
+          : null,
         user: s ? { email: s.user.email, name: s.user.name } : null,
       });
     }
 
-    if (pathname === '/api/auth/google/start' && method === 'GET') {
-      if (!deps.login) throw new HttpError(404, 'sign-in is not configured');
+    // Exchanges a fresh Firebase ID token (from the browser's Google sign-in) for a SyncPad
+    // session cookie. CSRF-checked like every state-changing request.
+    if (pathname === '/api/auth/firebase' && method === 'POST') {
+      if (!deps.firebase) throw new HttpError(404, 'sign-in is not configured');
+      checkCsrf(req);
+      const body = await readJson(req);
+      exactKeys(body, ['idToken']);
+      const { idToken } = body;
+      if (typeof idToken !== 'string' || idToken.length < 20 || idToken.length > 8192) {
+        throw new HttpError(400, 'idToken must be a string');
+      }
       const ip = deps.clientIp(req);
       if (!deps.logins.allowed(ip)) throw new HttpError(429, 'too many sign-in attempts');
       deps.logins.record(ip);
-      const { location, loginId } = await deps.login.start(url.searchParams.get('return') ?? '/');
-      return redirect(res, location, [
-        cookie(LOGIN_COOKIE, loginId, '/api/auth', LOGIN_TTL_MS / 1000),
-      ]);
-    }
-
-    if (pathname === '/api/auth/google/callback' && method === 'GET') {
-      if (!deps.login) throw new HttpError(404, 'sign-in is not configured');
-      const clear = cookie(LOGIN_COOKIE, '', '/api/auth', 0);
-      const loginId = parseCookies(req.headers.cookie).get(LOGIN_COOKIE);
+      let claims;
       try {
-        // The redirect URI is derived from this URL, so build it from the public origin.
-        const callbackUrl = new URL(`${pathname}${url.search}`, config.publicUrl);
-        const { claims, returnTo } = await deps.login.finish(loginId, callbackUrl);
-        const user = await accounts.upsertUser(claims);
-        const token = await accounts.createSession(user.id);
-        log.info('signed in');
-        return redirect(res, returnTo, [
-          clear,
-          cookie(SESSION_COOKIE, token, '/', SESSION_TTL_MS / 1000),
-        ]);
+        claims = await deps.firebase.verify(idToken);
       } catch (err) {
-        if (!(err instanceof LoginError) && !(err instanceof EmailInUseError)) throw err;
+        if (!(err instanceof TokenError)) throw err;
         log.warn('sign-in failed', { reason: err.message });
-        const reason = err instanceof EmailInUseError ? 'email_in_use' : 'failed';
-        return redirect(res, `/?login=${reason}`, [clear]);
+        throw new HttpError(401, 'sign-in failed');
       }
+      let user;
+      try {
+        user = await accounts.upsertUser(claims);
+      } catch (err) {
+        if (!(err instanceof EmailInUseError)) throw err;
+        throw new HttpError(409, err.message);
+      }
+      const token = await accounts.createSession(user.id);
+      log.info('signed in');
+      return send(
+        res,
+        200,
+        { user: { email: user.email, name: user.name } },
+        { 'Set-Cookie': cookie(SESSION_COOKIE, token, '/', SESSION_TTL_MS / 1000) },
+      );
     }
 
     if (pathname === '/api/logout' && method === 'POST') {

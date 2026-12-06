@@ -2,11 +2,11 @@
 
 ## Access model
 
-**v0.2 (accounts and roles).** Users sign in with Google (OpenID Connect); SyncPad stores no
-passwords. Each document has members with a role (`owner`, `editor`, `viewer`) and a
-link access level (`none`, `view`, `edit`). A signed-in user's new documents are
-private (`none`). When sign-in is not configured (no Google client in `.env`), SyncPad
-runs in v0.1 mode.
+**Accounts and roles (v0.2+).** Users sign in with Google through Firebase Authentication
+(v0.3); SyncPad stores no passwords and holds no OAuth client secret. Each document has
+members with a role (`owner`, `editor`, `viewer`) and a link access level (`none`,
+`view`, `edit`). A signed-in user's new documents are private (`none`). When Firebase is
+not configured in `.env`, SyncPad runs in v0.1 mode.
 
 **v0.1 documents** (created anonymously) keep "anyone with the link can edit": the random
 UUID v4 in the URL (`?doc=<uuid>`) is the capability, so treat such a link as a secret.
@@ -62,57 +62,80 @@ Server integration tests run against a real Postgres: `apps/server/src/server.in
 | Config validated at startup                                 | `config.test.ts`                                                                                                                                       |
 | `/health` 503 when the DB does not answer                   | manual check in PROGRESS.md (P4)                                                                                                                       |
 
-### Accounts and roles (v0.2)
+### Accounts and roles (Firebase sign-in, v0.3)
 
-Threat model additions: an attacker **cannot** sign in as someone else (OIDC authorization
-code flow with PKCE, `state` bound to an HttpOnly cookie, `nonce`, ID token signature,
-issuer, audience and expiry checked, verified email required); **cannot** steal a usable
-session from the database (only SHA-256 hashes of 32-byte random tokens are stored);
-**cannot** make a signed-in user's browser change data cross-site (Origin + JSON content
-type on every state-changing request, SameSite=Lax cookies, Origin check on the WebSocket);
-**cannot** read or change another owner's sharing settings (IDOR checks; non-owners get 404);
-and **cannot** keep editing after access is revoked (role re-checked on every op, sockets
-closed on revoke). A signed-in member who legitimately has access can of course do what
-their role allows. Google is the identity provider; its account security is out of scope.
+Threat model additions. An attacker **cannot**:
 
-Tests: `apps/server/src/auth.int.test.ts` (real Postgres, fake OpenID provider that signs
-real RS256 tokens: `scripts/fake-oidc.mjs`), `auth.test.ts`, and `scripts/smoke-auth.mjs`
-against the Docker stack.
+- sign in as someone else: the server accepts a Firebase ID token only if it is RS256, signed by
+  a key in Google's published certificates
+  (`https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com`,
+  cached per `Cache-Control: max-age`, refetched at most once a minute), has
+  `iss = https://securetoken.google.com/<projectId>`, `aud = <projectId>`, `exp` in the future,
+  `iat`/`auth_time` in the past, a non-empty `sub`, a sign-in within the last 5 minutes, a
+  verified email and `firebase.sign_in_provider = google.com` (Firebase's documented checks plus
+  its guidance for issuing sessions);
+- use a token from another Firebase project, an HS256/`none` token, or an old stolen token;
+- steal a usable session from the database (only SHA-256 hashes of 32-byte random tokens);
+- make a signed-in user's browser change data or log in cross-site (Origin + JSON content type
+  on every state-changing request including the token exchange; SameSite=Lax cookies; Origin
+  check on the WebSocket);
+- read or change another owner's sharing settings (IDOR checks; non-owners get 404);
+- keep editing after access is revoked (role re-checked on every op; sockets closed on revoke).
 
-| Control                                                                                                             | Test                                                                                                                                                            |
-| ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Sign-in flow, cookie `HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`, only the token hash stored, 7-day expiry     | `signs in, sets a hardened session cookie and stores only its hash`; smoke:auth                                                                                 |
-| `Secure` cookie when served over https                                                                              | `marks the cookie Secure when PUBLIC_URL is https`                                                                                                              |
-| Forged `state`, wrong/missing `nonce`, wrong signing key, wrong `aud`, wrong `iss`, expired token, unverified email | `rejects …` (8 cases); smoke:auth `forged state is rejected`                                                                                                    |
-| Login CSRF / replayed authorization response                                                                        | `rejects a callback from a browser that did not start the login`, `accepts each authorization response only once`                                               |
-| No open redirect after login                                                                                        | `never redirects off-site after login`; `safeReturnTo` unit tests                                                                                               |
-| Sign-in rate limit per IP                                                                                           | `rate limits sign-in attempts per IP`                                                                                                                           |
-| Expired session is ignored                                                                                          | `ignores an expired session`                                                                                                                                    |
-| Logout deletes the session and closes its sockets                                                                   | `logout deletes the session, clears the cookie and closes its sockets`; smoke:auth                                                                              |
-| CSRF: allowed Origin + JSON on state-changing requests                                                              | `requires an allowed Origin and a JSON content type`; smoke:auth                                                                                                |
-| Private documents closed to anonymous users and non-members                                                         | `keeps a private document closed to anonymous users and non-members`; smoke:auth                                                                                |
-| Viewer ops rejected                                                                                                 | `lets a viewer read live but rejects every op it sends`; smoke:auth                                                                                             |
-| Revoke closes sockets; downgrade applies live                                                                       | `closes a member socket immediately when access is revoked`, `downgrades an editor to viewer without disconnecting`, `applies link access to anonymous sockets` |
-| IDOR on members and link access                                                                                     | `blocks IDOR: another user cannot read or change members or link access`; smoke:auth                                                                            |
-| Tokens, emails and document ids never logged                                                                        | `never logs session tokens, emails or document ids`                                                                                                             |
+The Firebase SDK runs in the browser only during sign-in, keeps tokens in memory and is signed
+out right after the exchange, so no Firebase token stays in browser storage. Google/Firebase
+account security and token revocation inside Firebase are out of scope (a SyncPad session
+lives until logout or its 7-day expiry).
+
+**CSP change (v0.3, user decision).** Firebase's Google popup needs
+`script-src https://apis.google.com`, `connect-src https://identitytoolkit.googleapis.com
+https://securetoken.googleapis.com`, `frame-src https://*.firebaseapp.com` and
+`Cross-Origin-Opener-Policy: same-origin-allow-popups` (checked in the installed
+`@firebase/auth` code). Everything else stays `'self'`, with no `unsafe-inline` or
+`unsafe-eval`. Only `@firebase/app` and `@firebase/auth` are installed; the `firebase` umbrella
+package was rejected because it pulls in Firestore/`@grpc/grpc-js` with high-severity
+advisories.
+
+Tests: `apps/server/src/auth.int.test.ts` (real Postgres; `scripts/fake-firebase.mjs` serves
+self-signed X.509 certificates in Google's format and mints Firebase-shaped tokens),
+`auth.test.ts`, and `scripts/smoke-auth.mjs` against the Docker stack. The verifier was also
+run against Google's real certificate endpoint (key import succeeds; a bogus signature fails
+with `JWSSignatureVerificationFailed`).
+
+| Control                                                                                                                                                                          | Test                                                                                                                                                                        |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Token exchange → cookie `HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`, only the hash stored                                                                                   | `exchanges a valid ID token for a hardened session cookie…`; smoke:auth                                                                                                     |
+| `Secure` cookie when served over https                                                                                                                                           | `marks the cookie Secure when PUBLIC_URL is https`                                                                                                                          |
+| Wrong key, unknown kid, HS256, `alg: none`, wrong `aud`, wrong `iss`, expired, future `iat`/`auth_time`, sign-in > 5 min old, empty `sub`, unverified email, non-Google provider | `rejects …` (12 cases) and `rejects a token with alg "none"`; smoke:auth (wrong key, other project)                                                                         |
+| Login CSRF on the token exchange                                                                                                                                                 | `requires an allowed Origin and JSON for the token exchange`                                                                                                                |
+| Request body validation                                                                                                                                                          | `validates the request body`                                                                                                                                                |
+| Certificates cached, not fetched per sign-in; failing endpoint not hammered                                                                                                      | `caches Google certificates…`; unit `refetches certificates for an unknown kid at most once a minute`                                                                       |
+| Sign-in rate limit per IP                                                                                                                                                        | `rate limits sign-in attempts per IP`                                                                                                                                       |
+| Expired session ignored; logout deletes session and closes sockets                                                                                                               | `ignores an expired session`, `logout deletes the session…`; smoke:auth                                                                                                     |
+| CSRF on all state-changing API requests                                                                                                                                          | `requires an allowed Origin and a JSON content type`; smoke:auth                                                                                                            |
+| Private documents, viewer ops rejected, revoke/downgrade live, link access                                                                                                       | `keeps a private document closed…`, `lets a viewer read live but rejects every op…`, `closes a member socket…`, `downgrades an editor…`, `applies link access…`; smoke:auth |
+| IDOR on members and link access                                                                                                                                                  | `blocks IDOR…`; smoke:auth                                                                                                                                                  |
+| Session tokens, ID tokens, emails and document ids never logged                                                                                                                  | `never logs session tokens, ID tokens, emails or document ids`                                                                                                              |
+| Production dependencies free of high-severity advisories                                                                                                                         | CI `npm audit --omit=dev --audit-level=high`                                                                                                                                |
 
 ### Docker / nginx layer
 
 Checked by `scripts/smoke.mjs` (`npm run smoke`) against `docker compose up`, and by the
 manual container checks recorded in PROGRESS.md (P7).
 
-| Control                                                                                                    | Check                                                                                                                      |
-| ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| CSP (`default-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'`) | smoke: `CSP has …` (5 checks)                                                                                              |
-| `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`                    | smoke: header checks, also on hashed assets                                                                                |
-| `server_tokens off`                                                                                        | smoke: `Server header has no version`                                                                                      |
-| Origin check through the proxy                                                                             | smoke: `bad Origin -> 403`, `missing Origin -> 403`                                                                        |
-| nginx `limit_req` on `/api`                                                                                | smoke: `nginx limit_req returns 429 under a burst`                                                                         |
-| nginx `limit_conn` on `/ws`                                                                                | smoke: `nginx limit_conn refuses the 21st /ws connection`                                                                  |
-| Postgres not published                                                                                     | smoke: `compose postgres service publishes no host port`; backend network is `internal`                                    |
-| Non-root, read-only root FS, `cap_drop: [ALL]`, `no-new-privileges`                                        | P7 manual check: uid 1000 / 101, `touch /` fails, `HostConfig` values                                                      |
-| App connects as a non-superuser that owns only its tables                                                  | P7 manual check: `syncpad_app` `rolsuper=f`, owns `syncpad.*`, no CREATE on `public`; server env has no superuser password |
-| `client_max_body_size 16k`                                                                                 | configured in `apps/web/nginx.conf`                                                                                        |
+| Control                                                                                                                                                                                                                  | Check                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| CSP: `default-src 'self'`, `script-src`/`connect-src` limited to self + the Firebase hosts above, `frame-src https://*.firebaseapp.com`, `frame-ancestors 'none'`, `base-uri 'self'`, `object-src 'none'`, no `unsafe-*` | smoke: `CSP has …`, `CSP connect-src allows only…`, `CSP script-src allows only…`, `CSP has no unsafe-inline or unsafe-eval` |
+| COOP `same-origin-allow-popups` (needed by the sign-in popup)                                                                                                                                                            | smoke: `COOP is same-origin-allow-popups`                                                                                    |
+| `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`                                                                                                                                  | smoke: header checks, also on hashed assets                                                                                  |
+| `server_tokens off`                                                                                                                                                                                                      | smoke: `Server header has no version`                                                                                        |
+| Origin check through the proxy                                                                                                                                                                                           | smoke: `bad Origin -> 403`, `missing Origin -> 403`                                                                          |
+| nginx `limit_req` on `/api`                                                                                                                                                                                              | smoke: `nginx limit_req returns 429 under a burst`                                                                           |
+| nginx `limit_conn` on `/ws`                                                                                                                                                                                              | smoke: `nginx limit_conn refuses the 21st /ws connection`                                                                    |
+| Postgres not published                                                                                                                                                                                                   | smoke: `compose postgres service publishes no host port`; backend network is `internal`                                      |
+| Non-root, read-only root FS, `cap_drop: [ALL]`, `no-new-privileges`                                                                                                                                                      | P7 manual check: uid 1000 / 101, `touch /` fails, `HostConfig` values                                                        |
+| App connects as a non-superuser that owns only its tables                                                                                                                                                                | P7 manual check: `syncpad_app` `rolsuper=f`, owns `syncpad.*`, no CREATE on `public`; server env has no superuser password   |
+| `client_max_body_size 16k`                                                                                                                                                                                               | configured in `apps/web/nginx.conf`                                                                                          |
 
 Supply-chain checks (`npm audit`, CodeQL, Dependabot) are added with CI in P8.
 
