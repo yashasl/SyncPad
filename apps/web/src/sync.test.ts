@@ -1,0 +1,301 @@
+import { ROOT, Rga, type Op } from '@syncpad/crdt';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { SyncClient, diffText, type SocketLike, type SyncState } from './sync.js';
+
+class FakeSocket implements SocketLike {
+  readyState = 0;
+  sent: unknown[] = [];
+  onopen: SocketLike['onopen'] = null;
+  onmessage: SocketLike['onmessage'] = null;
+  onclose: SocketLike['onclose'] = null;
+  onerror: SocketLike['onerror'] = null;
+  closedWith: number | undefined;
+
+  constructor(readonly url: string) {}
+
+  send(data: string): void {
+    if (this.readyState !== 1) throw new Error('send on a socket that is not open');
+    this.sent.push(JSON.parse(data));
+  }
+  close(code?: number): void {
+    this.closedWith = code;
+    this.readyState = 3;
+  }
+  // Test controls
+  open(): void {
+    this.readyState = 1;
+    this.onopen?.(new Event('open'));
+  }
+  receive(msg: unknown): void {
+    this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(msg) }));
+  }
+  drop(code = 1006, reason = ''): void {
+    this.readyState = 3;
+    this.onclose?.(new CloseEvent('close', { code, reason }));
+  }
+}
+
+const CLIENT = '11111111-1111-4111-8111-111111111111';
+const OTHER = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+
+let sockets: FakeSocket[];
+let timers: { fn: () => void; ms: number }[];
+let states: SyncState[];
+let selection: { start: number; end: number };
+let client: SyncClient;
+let rand: number;
+
+const last = (): FakeSocket => sockets.at(-1) as FakeSocket;
+const state = (): SyncState => states.at(-1) as SyncState;
+const opsSent = (s: FakeSocket): Op[] =>
+  s.sent.filter((m) => (m as { type: string }).type === 'op').map((m) => (m as { op: Op }).op);
+
+function make(): SyncClient {
+  return new SyncClient({
+    url: 'ws://test/ws?doc=x',
+    clientId: CLIENT,
+    createSocket: (url) => {
+      const s = new FakeSocket(url);
+      sockets.push(s);
+      return s;
+    },
+    onChange: (s) => {
+      states.push(s);
+      selection = s.selection; // like a textarea, the selection follows the applied change
+    },
+    getSelection: () => selection,
+    random: () => rand,
+    setTimer: (fn, ms) => {
+      timers.push({ fn, ms });
+      return timers.length;
+    },
+    clearTimer: () => undefined,
+    backoffBaseMs: 100,
+    backoffMaxMs: 1000,
+  });
+}
+
+/** Simulates the server echoing every op the client sent, with increasing seqs. */
+function echoAll(s: FakeSocket, from = 1): number {
+  let seq = from;
+  for (const op of opsSent(s)) s.receive({ type: 'op', seq: seq++, op });
+  return seq;
+}
+
+beforeEach(() => {
+  sockets = [];
+  timers = [];
+  states = [];
+  selection = { start: 0, end: 0 };
+  rand = 0.5;
+  client = make();
+  client.start();
+});
+
+describe('diffText', () => {
+  it.each([
+    ['', 'abc', { index: 0, deleteCount: 0, insert: 'abc' }],
+    ['abc', 'abXc', { index: 2, deleteCount: 0, insert: 'X' }],
+    ['abc', 'ac', { index: 1, deleteCount: 1, insert: '' }],
+    ['hello world', 'hello there world', { index: 6, deleteCount: 0, insert: 'there ' }],
+    ['abcdef', 'aXYf', { index: 1, deleteCount: 4, insert: 'XY' }],
+    ['same', 'same', { index: 4, deleteCount: 0, insert: '' }],
+  ])('%j -> %j', (before, after, expected) => {
+    expect(diffText(before, after)).toEqual(expected);
+  });
+});
+
+describe('connection', () => {
+  it('sends hello with since = lastSeq on open', () => {
+    expect(state().status).toBe('connecting');
+    last().open();
+    expect(last().sent).toEqual([{ type: 'hello', clientId: CLIENT, since: 0 }]);
+    expect(state().status).toBe('connected');
+  });
+
+  it('turns local edits into ops: deletes first, then inserts', () => {
+    last().open();
+    client.localChange('abc', { start: 3, end: 3 });
+    client.localChange('aXYc', { start: 3, end: 3 });
+    const ops = opsSent(last());
+    expect(ops.map((o) => o.t)).toEqual(['ins', 'ins', 'ins', 'del', 'ins', 'ins']);
+    expect(client.rga.text()).toBe('aXYc');
+    expect(state().pending).toBe(6);
+  });
+
+  it('removes an op from the outbox when the server echoes it', () => {
+    last().open();
+    client.localChange('ab', { start: 2, end: 2 });
+    expect(client.pending).toBe(2);
+    echoAll(last());
+    expect(client.pending).toBe(0);
+    expect(client.lastSeq).toBe(2);
+    expect(state().text).toBe('ab');
+  });
+
+  it('queues edits while offline and resends the outbox in order after hello', () => {
+    last().open();
+    client.localChange('a', { start: 1, end: 1 });
+    last().receive({ type: 'op', seq: 1, op: opsSent(last())[0] });
+    last().drop();
+    expect(state().status).toBe('offline');
+
+    client.localChange('abc', { start: 3, end: 3 });
+    expect(client.pending).toBe(2);
+    (timers.shift() as { fn: () => void }).fn();
+    const s = last();
+    s.open();
+    expect(s.sent[0]).toEqual({ type: 'hello', clientId: CLIENT, since: 1 });
+    expect(opsSent(s).map((o) => o.t === 'ins' && o.ch)).toEqual(['b', 'c']);
+    // The server answers the hello with history that includes the resent ops.
+    s.receive({
+      type: 'history',
+      ops: opsSent(s).map((op, i) => ({ seq: 2 + i, op })),
+      done: true,
+    });
+    expect(client.pending).toBe(0);
+    expect(client.lastSeq).toBe(3);
+  });
+
+  it('reconnects with capped exponential backoff and jitter', () => {
+    const delays: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      last().drop();
+      const t = timers.shift() as { fn: () => void; ms: number };
+      delays.push(t.ms);
+      t.fn();
+    }
+    // base 100, cap 1000, random 0.5 -> 75% of min(cap, base * 2^n)
+    expect(delays).toEqual([75, 150, 300, 600, 750, 750]);
+
+    rand = 0;
+    last().drop();
+    expect((timers.shift() as { ms: number }).ms).toBe(500);
+  });
+
+  it('resets the backoff after a successful history', () => {
+    last().drop();
+    (timers.shift() as { fn: () => void }).fn();
+    last().drop();
+    (timers.shift() as { fn: () => void }).fn();
+    last().open();
+    last().receive({ type: 'history', ops: [], done: true });
+    last().drop();
+    expect((timers.shift() as { ms: number }).ms).toBe(75);
+  });
+
+  it('shows the error and stops reconnecting after a 1008 close', () => {
+    last().open();
+    last().receive({ type: 'error', code: 'BAD_DOC', message: 'the doc parameter must be a UUID' });
+    last().drop(1008, 'BAD_DOC');
+    expect(state().status).toBe('error');
+    expect(state().error).toBe('BAD_DOC: the doc parameter must be a UUID');
+    expect(timers).toHaveLength(0);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it('stop() closes the socket and does not reconnect', () => {
+    last().open();
+    client.stop();
+    expect(last().closedWith).toBe(1000);
+    last().drop(1000);
+    expect(timers).toHaveLength(0);
+  });
+});
+
+describe('remote ops', () => {
+  /** Another replica that shares the client's current document. */
+  function peer(): Rga {
+    const r = new Rga(OTHER);
+    for (const op of opsSent(last())) r.apply(op);
+    return r;
+  }
+
+  it('applies history pages and keeps the caret on the same character', () => {
+    last().open();
+    client.localChange('hello', { start: 5, end: 5 });
+    const seq = echoAll(last());
+    const other = peer();
+    selection = { start: 3, end: 3 }; // caret between "hel" and "lo"
+    last().receive({
+      type: 'history',
+      ops: [
+        { seq, op: other.localInsert(0, '>') },
+        { seq: seq + 1, op: other.localInsert(1, '>') },
+      ],
+      done: true,
+    });
+    expect(state().text).toBe('>>hello');
+    expect(state().selection).toEqual({ start: 5, end: 5 });
+  });
+
+  it('restores both ends of a selection around remote inserts and deletes', () => {
+    last().open();
+    client.localChange('0123456789', { start: 10, end: 10 });
+    let seq = echoAll(last());
+    const other = peer();
+    selection = { start: 2, end: 6 }; // "2345"
+    for (const op of [
+      other.localInsert(0, 'a'),
+      other.localDelete(4),
+      other.localInsert(10, 'z'),
+    ]) {
+      last().receive({ type: 'op', seq: seq++, op });
+    }
+    const { text, selection: sel } = state();
+    expect(text).toBe('a012456789z');
+    expect(text.slice(sel.start, sel.end)).toBe('245');
+  });
+
+  it('moves a caret at the start of the document only for inserts before it', () => {
+    last().open();
+    client.localChange('ab', { start: 2, end: 2 });
+    const seq = echoAll(last());
+    const other = peer();
+    selection = { start: 0, end: 0 };
+    last().receive({ type: 'op', seq, op: other.localInsert(2, 'c') });
+    expect(state().selection).toEqual({ start: 0, end: 0 });
+  });
+
+  it('applies a remote op whose parent is ROOT', () => {
+    last().open();
+    last().receive({
+      type: 'op',
+      seq: 1,
+      op: { t: 'ins', id: { c: OTHER, n: 1 }, parent: ROOT, ch: 'x' },
+    });
+    expect(state().text).toBe('x');
+    expect(client.lastSeq).toBe(1);
+  });
+});
+
+describe('IME composition', () => {
+  it('ignores input during composition and diffs once on compositionend', () => {
+    last().open();
+    client.compositionStart();
+    client.localChange('n', { start: 1, end: 1 });
+    client.localChange('ni', { start: 2, end: 2 });
+    expect(opsSent(last())).toHaveLength(0);
+    client.compositionEnd('你', { start: 1, end: 1 });
+    expect(opsSent(last()).map((o) => (o.t === 'ins' ? o.ch : '-'))).toEqual(['你']);
+    expect(client.rga.text()).toBe('你');
+  });
+
+  it('holds remote ops during composition and applies them after it', () => {
+    last().open();
+    client.localChange('ab', { start: 2, end: 2 });
+    const seq = echoAll(last());
+    const other = new Rga(OTHER);
+    for (const op of opsSent(last())) other.apply(op);
+    client.compositionStart();
+    const stateCount = states.length;
+    last().receive({ type: 'op', seq, op: other.localInsert(0, 'Z') });
+    expect(states.length).toBe(stateCount); // textarea is not touched mid-composition
+    expect(client.rga.text()).toBe('ab');
+    client.compositionEnd('abか', { start: 3, end: 3 });
+    expect(client.rga.text()).toBe('Zabか');
+    expect(state().text).toBe('Zabか');
+    expect(state().selection).toEqual({ start: 4, end: 4 });
+    expect(client.lastSeq).toBe(seq);
+  });
+});
