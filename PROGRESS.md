@@ -99,3 +99,38 @@ Checked in `node_modules`: `eslint/config` exports `defineConfig` and `globalIgn
 
 - `text()`, `visibleIds()` and `localInsert/Delete` are O(document size including tombstones)
   per call. Fine for the 200 000-op document cap; an indexed structure is future work.
+
+## P2 — Convergence suite, caret helper and limit tests (2026-12-06)
+
+**What was built**
+
+- `caret.test.ts` — `visibleCountThrough` for ROOT, visible ids and tombstones, unknown id,
+  and caret/selection restore when remote inserts land before/after/at the caret and when the
+  anchor character is deleted.
+- `convergence.test.ts` — seeded mulberry32 PRNG; 3 and 5 replicas, 600 rounds each. Every
+  round each replica may insert/delete (broadcast to the other inboxes); random messages are
+  then delivered from random inboxes in random order (so children often arrive before
+  parents), 10% of deliveries are duplicates, and whatever is left is drained in random
+  order at the end. Asserts identical `text()`, `pendingCount === 0`, and that the run
+  really produced duplicates and buffered ops. Seeds are overridable with `CRDT_SEEDS`; the
+  seed is logged on failure.
+- MAX_N (0, 2^31, 2^53) and MAX_PENDING tests are in `rga.test.ts` (P1).
+- crdt typecheck now runs two configs: `tsconfig.json` (with tests, Node types) and
+  `tsconfig.build.json` (library only, `types: []`). Verified with a temporary probe file
+  that a `process` reference in library code fails with TS2591.
+
+**Gate**
+
+- `npx vitest run --root packages/crdt` → `Test Files 3 passed (3)`, `Tests 38 passed (38)`
+  (default seeds 1, 42, 1337, 20261206, 987654321 × 3 and 5 replicas).
+- `CRDT_SEEDS=1701756692,1052444838,739628373,1743789050,2099693949` (5 random seeds) →
+  `Tests 11 passed (11)`. 0 divergences in 20 randomized runs.
+- Mutation check: replacing the sorted sibling insert with `children.push(node)` made all 10
+  convergence tests fail with `convergence failure: replicas=… seed=…`; file restored with
+  `git checkout`.
+- `npm run lint`, `npm run typecheck`, `npm run build` → exit 0.
+
+**Known limitations**
+
+- The simulation delivers every op to every replica eventually (no permanent loss); message
+  loss is the sync layer's job (outbox + `since`) and is tested in P5/P6.
