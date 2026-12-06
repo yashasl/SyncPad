@@ -13,7 +13,7 @@ COPY apps/web apps/web
 RUN npm run build -w @syncpad/crdt && npm run build -w @syncpad/web
 
 # Unprivileged nginx: runs as uid 101 and listens on 8080.
-FROM nginxinc/nginx-unprivileged:1.30-alpine AS runtime
+FROM nginxinc/nginx-unprivileged:1.31-alpine AS runtime
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
 EXPOSE 8080
