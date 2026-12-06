@@ -134,3 +134,49 @@ Checked in `node_modules`: `eslint/config` exports `defineConfig` and `globalIgn
 
 - The simulation delivers every op to every replica eventually (no permanent loss); message
   loss is the sync layer's job (outbox + `since`) and is tested in P5/P6.
+
+## P3 — Migrations and runner (2026-12-06)
+
+**Environment**: Docker Desktop started (`docker info` → `29.6.2 linux`). `docker pull
+postgres:16` → `PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1)`. Local test container
+`syncpad-pg-test` bound to `127.0.0.1:55432` (dev only; compose will not publish Postgres).
+
+**Dependencies** (verified with `npm view`, pinned exactly)
+
+- `pg` 8.23.1 (spec: server DB driver). ESM entry exports `Pool` and `escapeIdentifier`.
+- `@types/pg` 8.23.1 (dev): types for `pg`.
+- `tsx` 4.23.15 (dev): spec's dev runner, used now for `npm run migrate`.
+- npm 11 reported `esbuild@0.28.2 (postinstall)` as not covered by `allowScripts`. Left
+  unapproved: tsx works without it (`tsx ok v26.14.0`) because the binary ships in the
+  platform optional dependency.
+
+**What was built**
+
+- `apps/server/migrations/001_init.sql` — `documents` and `operations` exactly as specified.
+- `apps/server/src/migrate.ts` — numeric-ordered files (duplicate numbers rejected),
+  `schema_migrations(version, applied_at)`, session `pg_advisory_lock` held for the whole run,
+  each file + its version row in one transaction, client destroyed (not pooled) on failure.
+- `apps/server/src/migrate-cli.ts` (`npm run migrate -w @syncpad/server`).
+- Integration tests (`npm run test:integration`, needs `TEST_DATABASE_URL`, fails loudly if
+  missing). Each test creates its own database; names are random hex quoted with
+  `escapeIdentifier` (identifiers cannot be bind parameters).
+
+**Gate**
+
+- `npm run test:integration` → `Tests 5 passed (5)`: clean apply + exact columns +
+  unique `(doc_id, op_key)` + cascade; re-run leaves columns, constraints and
+  `schema_migrations.applied_at` identical; two pools migrating the same fresh DB at once,
+  5 times, apply each file exactly once; a failing migration rolls back fully and the lock
+  is released; duplicate numbers are rejected.
+- Mutation check: replacing the advisory lock with a no-op made the race test fail with
+  `duplicate key value violates unique constraint "pg_type_typname_nsp_index"`; restored.
+- Manual CLI on a clean DB: run 1 → `migrations: 1 applied (001_init.sql), 0 already
+applied`; run 2 → `migrations: 0 applied (none), 1 already applied`.
+- `npm run lint`, `npm run typecheck`, `npm run build`, `npm test` → all pass.
+
+**Known limitations**
+
+- No checksum of applied files: editing an already-applied migration is not detected. Rule:
+  never edit an applied migration; add a new numbered file.
+- In this local test the tables are owned by `postgres`; the non-superuser app role is
+  created by the Docker init script in P7.
