@@ -250,3 +250,37 @@ RETURNING seq`, ROLLBACK on duplicate); dependency check against stored `op_key`
 - Graceful shutdown on SIGTERM is not exercised on Windows (no POSIX signals); it is
   verified in Docker in P7.
 - The adversarial behaviours are implemented here and get their real-Postgres tests in P5.
+
+## P5 — Server integration tests (2026-12-06)
+
+**What was built**: `apps/server/src/server.int.test.ts` (29 tests) and the helper
+`test-server.ts` (real server on a random port, `ws` protocol client; excluded from the
+build). One throwaway database per test file, a fresh random doc id per test, real
+Postgres 16.16.
+
+- Sync: two clients converge (and a replica rebuilt from Postgres history matches);
+  broadcast to every client including the sender in seq order; paged history
+  (page size 5 → pages `[5,false] [5,false] [2,true]`, and `since=9` → `10,11,12`);
+  duplicate op stored and broadcast once (`op_count` 2); reconnect with the exact `since`
+  under two concurrent writers (300 ops, the reader reconnects > 3 times, receives every
+  seq 1..300 exactly once, strictly increasing per connection, matching the DB order);
+  unknown doc → empty history and no row; anyone may delete; graceful shutdown → 1001.
+- Every adversarial test in 4.5 plus hello-required/timeout, heartbeat termination
+  (`autoPong: false` → 1006 while a healthy client stays open), per-doc and per-IP
+  connection caps, `X-Forwarded-For` trust rules, and "a rejected socket never stores".
+- SECURITY.md now has the threat model and a control → test table.
+
+**Problem found**: the first run failed `two clients … converge` with `dlrowhello`; the
+test typed every letter at index 0 (correct reversed output). Fixed the test to type
+left to right; the replicas had converged either way.
+
+**Gate**
+
+- `npm run test:integration` three times in a row → `Tests 34 passed (34)` each time.
+- Mutation checks: removing the forged-id check → `forged` test fails; removing the Origin
+  check → `Origin` test fails. Both restored with `git checkout`.
+- `npm run lint`, `npm run typecheck`, `npm run build` → exit 0; no test files in `dist`.
+
+**Known limitations**
+
+- Rate limiting is per process and in memory; the tests run one server per test.
