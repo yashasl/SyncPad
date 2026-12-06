@@ -43,14 +43,31 @@ export async function googleIdToken(config: FirebaseWebConfig): Promise<string> 
   }
 }
 
-/** A readable message for the usual popup errors. */
+/** Setup problems that the Firebase console fixes, keyed by Firebase Auth error code. */
+const HINTS: Record<string, string> = {
+  'auth/configuration-not-found':
+    'Firebase Authentication is not set up for this project. In the Firebase console open ' +
+    'Authentication, click "Get started", and enable the Google sign-in method.',
+  'auth/operation-not-allowed':
+    'Google sign-in is not enabled. In the Firebase console open Authentication → ' +
+    'Sign-in method and enable Google.',
+  'auth/unauthorized-domain':
+    'This domain is not authorized. In the Firebase console add it under Authentication → ' +
+    'Settings → Authorized domains.',
+  'auth/invalid-api-key': 'The Firebase API key is invalid. Check FIREBASE_API_KEY in .env.',
+  'auth/popup-blocked': 'The sign-in popup was blocked. Allow popups for this site and try again.',
+  'auth/network-request-failed': 'Could not reach Firebase. Check your connection and try again.',
+};
+
+/**
+ * A readable message for a failed sign-in (null when the user just closed the popup). Unknown
+ * errors include their Firebase code so the cause is visible; codes contain no secrets.
+ */
 export function signInErrorMessage(err: unknown): string | null {
-  const code = (err as { code?: string }).code ?? '';
+  const code = (err as { code?: unknown }).code;
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return null;
-  if (code === 'auth/popup-blocked')
-    return 'The sign-in popup was blocked. Allow popups and try again.';
-  if (code === 'auth/unauthorized-domain') {
-    return 'This domain is not authorized for sign-in in the Firebase console.';
+  if (typeof code === 'string') {
+    return HINTS[code] ?? `Sign-in failed (${code}). Please try again.`;
   }
   return 'Sign-in failed. Please try again.';
 }
