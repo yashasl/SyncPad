@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { SyncClient, type Status } from './sync.js';
+import { createApi, signInUrl, type Me } from './api.js';
+import { ShareDialog } from './ShareDialog.js';
+import { SyncClient, type Role, type Status } from './sync.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const api = createApi();
 
 /** Reads ?doc=<uuid>, or creates one and puts it in the URL without reloading. */
 function documentId(): string {
@@ -12,6 +15,18 @@ function documentId(): string {
   url.searchParams.set('doc', fresh);
   window.history.replaceState(null, '', url);
   return fresh;
+}
+
+/** Reads and removes ?login=… (set by the server after a failed sign-in). */
+function takeLoginError(): string | null {
+  const url = new URL(window.location.href);
+  const value = url.searchParams.get('login');
+  if (value === null) return null;
+  url.searchParams.delete('login');
+  window.history.replaceState(null, '', url);
+  return value === 'email_in_use'
+    ? 'That email is already linked to another account.'
+    : 'Sign-in failed. Please try again.';
 }
 
 function socketUrl(doc: string): string {
@@ -30,13 +45,21 @@ export function App() {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const client = useRef<SyncClient | null>(null);
   const composing = useRef(false);
+  const [doc] = useState(documentId);
   const [status, setStatus] = useState<Status>('connecting');
   const [pending, setPending] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [role, setRole] = useState<Role | null>(null);
+  const [me, setMe] = useState<Me | null>(null);
+  const [notice, setNotice] = useState<string | null>(takeLoginError);
+  const [sharing, setSharing] = useState(false);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    const doc = documentId();
+    api.me().then(setMe, () => setMe({ authEnabled: false, user: null }));
+  }, []);
+
+  useEffect(() => {
     const c = new SyncClient({
       url: socketUrl(doc),
       clientId: crypto.randomUUID(),
@@ -49,6 +72,7 @@ export function App() {
         setStatus(state.status);
         setPending(state.pending);
         setError(state.error);
+        setRole(state.role);
         const ta = textarea.current;
         // Never touch the textarea during IME composition; the client holds remote ops.
         if (!ta || composing.current || ta.value === state.text) return;
@@ -63,7 +87,7 @@ export function App() {
       c.stop();
       client.current = null;
     };
-  }, []);
+  }, [doc]);
 
   const selection = (ta: HTMLTextAreaElement) => ({
     start: ta.selectionStart,
@@ -80,20 +104,67 @@ export function App() {
     }
   }
 
+  async function newPrivateDoc() {
+    try {
+      const { id } = await api.createDoc();
+      window.location.assign(`/?doc=${id}`);
+    } catch (err) {
+      setNotice((err as Error).message);
+    }
+  }
+
+  async function signOut() {
+    await api.logout().catch(() => undefined);
+    window.location.reload();
+  }
+
+  const readOnly = role === 'viewer';
+  const user = me?.user ?? null;
+
   return (
     <main className="app">
       <header className="bar">
         <h1>SyncPad</h1>
         <span className={`status status-${status}`} role="status">
           {STATUS_LABEL[status]}
+          {readOnly ? ' · view only' : ''}
         </span>
         <span className="pending" title="Local edits not yet confirmed by the server">
           {pending} pending
         </span>
         <button type="button" onClick={() => void copyLink()}>
-          {copied ? 'Link copied' : 'Copy share link'}
+          {copied ? 'Link copied' : 'Copy link'}
         </button>
+        {role === 'owner' && (
+          <button type="button" onClick={() => setSharing(true)}>
+            Share
+          </button>
+        )}
+        {user ? (
+          <>
+            <button type="button" onClick={() => void newPrivateDoc()}>
+              New private doc
+            </button>
+            <span className="user" title={user.email}>
+              {user.name ?? user.email}
+            </span>
+            <button type="button" onClick={() => void signOut()}>
+              Sign out
+            </button>
+          </>
+        ) : (
+          me?.authEnabled && (
+            <a className="button" href={signInUrl(window.location)}>
+              Sign in with Google
+            </a>
+          )
+        )}
       </header>
+      {notice && (
+        <p className="error" role="alert">
+          {notice}
+        </p>
+      )}
       {error && (
         <p className="error" role="alert">
           {error}
@@ -103,8 +174,9 @@ export function App() {
         ref={textarea}
         className="editor"
         spellCheck={false}
+        readOnly={readOnly}
         aria-label="Document text"
-        placeholder="Start typing. Anyone with this link can edit."
+        placeholder={readOnly ? 'You can view this document.' : 'Start typing.'}
         onInput={(e) =>
           client.current?.localChange(e.currentTarget.value, selection(e.currentTarget))
         }
@@ -117,7 +189,12 @@ export function App() {
           client.current?.compositionEnd(e.currentTarget.value, selection(e.currentTarget));
         }}
       />
-      <footer className="note">Anyone with this link can read and edit this document.</footer>
+      <footer className="note">
+        {role === 'owner'
+          ? 'You own this document. Use Share to control who can open it.'
+          : 'Anyone with access to this link can see this document.'}
+      </footer>
+      {sharing && <ShareDialog api={api} doc={doc} onClose={() => setSharing(false)} />}
     </main>
   );
 }

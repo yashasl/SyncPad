@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
+import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import type { Op } from '@syncpad/crdt';
 import { Pool } from 'pg';
 import { WebSocket } from 'ws';
 import { loadConfig, type Config } from './config.js';
-import { silentLogger } from './logger.js';
+import { silentLogger, type Logger } from './logger.js';
 import { createSyncServer } from './server.js';
+import { Accounts } from './accounts.js';
 import { Store, type StoredOp } from './store.js';
 
 /** Test helpers: a real server on a random port and a small protocol client. */
@@ -18,17 +19,41 @@ export interface TestServer {
   close(): Promise<void>;
 }
 
+export interface TestServerOptions {
+  /** Fixed port (e.g. from freePort()) so PUBLIC_URL can be known before listening. */
+  port?: number;
+  logger?: Logger;
+}
+
+/** A port that was free a moment ago (tests only). */
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = createNetServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address() as AddressInfo;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
 export async function startTestServer(
   databaseUrl: string,
   overrides: Partial<Config> = {},
+  options: TestServerOptions = {},
 ): Promise<TestServer> {
   const config: Config = {
     ...loadConfig({ DATABASE_URL: databaseUrl, ALLOWED_ORIGINS: ORIGIN }),
     ...overrides,
   };
   const pool = new Pool({ connectionString: databaseUrl, max: 10 });
-  const server = createSyncServer(config, new Store(pool, config.maxOpsPerDoc), silentLogger);
-  await new Promise<void>((resolve) => server.http.listen(0, '127.0.0.1', resolve));
+  const server = createSyncServer(
+    config,
+    new Store(pool, config.maxOpsPerDoc),
+    new Accounts(pool),
+    options.logger ?? silentLogger,
+  );
+  await new Promise<void>((resolve) => server.http.listen(options.port ?? 0, '127.0.0.1', resolve));
   const { port } = server.http.address() as AddressInfo;
   let closed = false;
   return {
@@ -45,6 +70,7 @@ export async function startTestServer(
 }
 
 export type ServerMsg =
+  | { type: 'access'; role: 'owner' | 'editor' | 'viewer' }
   | { type: 'history'; ops: StoredOp[]; done: boolean }
   | { type: 'op'; seq: number; op: Op }
   | { type: 'error'; code: string; message: string };

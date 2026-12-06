@@ -6,6 +6,7 @@ import { ROOT, Rga, opKey, type Id, type Op } from '@syncpad/crdt';
  */
 
 export type Status = 'connecting' | 'connected' | 'offline' | 'error';
+export type Role = 'owner' | 'editor' | 'viewer';
 
 export interface Selection {
   start: number;
@@ -20,6 +21,8 @@ export interface SyncState {
   /** Local ops not yet confirmed by the server. */
   pending: number;
   error: string | null;
+  /** Access level announced by the server (null until the first hello is answered). */
+  role: Role | null;
 }
 
 /** The subset of the browser WebSocket API used here. */
@@ -52,7 +55,8 @@ export interface SyncClientOptions {
 type ServerMessage =
   | { type: 'history'; ops: { seq: number; op: Op }[]; done: boolean }
   | { type: 'op'; seq: number; op: Op }
-  | { type: 'error'; code: string; message: string };
+  | { type: 'error'; code: string; message: string }
+  | { type: 'access'; role: Role };
 
 export interface TextChange {
   index: number;
@@ -100,6 +104,7 @@ export class SyncClient {
   private composing = false;
   private heldRemote: Op[] = [];
   private selection: Selection = { start: 0, end: 0 };
+  private role: Role | null = null;
 
   constructor(options: SyncClientOptions) {
     this.opts = {
@@ -133,7 +138,8 @@ export class SyncClient {
   /** Called on every textarea input event (ignored while an IME composition is active). */
   localChange(newText: string, selection: Selection): void {
     if (this.composing) return;
-    this.applyLocalText(newText, selection);
+    // Viewers cannot edit: emitting restores the textarea to the document text.
+    if (this.role !== 'viewer') this.applyLocalText(newText, selection);
     this.emit();
   }
 
@@ -144,7 +150,7 @@ export class SyncClient {
   /** Diffs the composed text, then applies remote ops that arrived during composition. */
   compositionEnd(newText: string, selection: Selection): void {
     this.composing = false;
-    this.applyLocalText(newText, selection);
+    if (this.role !== 'viewer') this.applyLocalText(newText, selection);
     const held = this.heldRemote;
     this.heldRemote = [];
     if (held.length > 0) this.applyRemote(held, selection);
@@ -222,6 +228,11 @@ export class SyncClient {
     } catch {
       return;
     }
+    if (msg.type === 'access') {
+      this.role = msg.role;
+      this.emit();
+      return;
+    }
     if (msg.type === 'error') {
       this.lastErrorFrame = `${msg.code}: ${msg.message}`;
       return;
@@ -276,6 +287,7 @@ export class SyncClient {
       status: this.status,
       pending: this.outbox.length,
       error: this.error,
+      role: this.role,
     });
   }
 }

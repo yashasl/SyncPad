@@ -10,6 +10,10 @@ Local notes:
 - Workspace packages expose TypeScript sources through the custom export condition
   `@syncpad/source` (used by typecheck, Vitest, tsx and Vite). Production builds resolve the
   compiled `dist/` output instead, so `npm run build` must build `@syncpad/crdt` first.
+- P10 decision (user, 2026-12-06): sign-in is **Google OpenID Connect only** (no passwords, no
+  argon2). Everything else in P10 is as specified. Automated tests use the fake provider in
+  `scripts/fake-oidc.mjs`; real Google sign-in is verified manually. This overrides "OAuth/SSO"
+  in section 7 for this feature only.
 - TypeScript is pinned to 6.0.x because typescript-eslint 8.x supports `typescript <6.1.0`
   (see PROGRESS.md, P0).
 

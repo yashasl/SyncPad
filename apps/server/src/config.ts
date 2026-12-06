@@ -1,5 +1,19 @@
+export interface OidcConfig {
+  /** OpenID Connect issuer; Google by default. */
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  /** Allows an http:// issuer. Only for the test provider; never for Google. */
+  allowInsecure: boolean;
+}
+
 export interface Config {
   databaseUrl: string;
+  /** Public origin of the app (used for the OAuth redirect URI and Secure cookies). */
+  publicUrl: string;
+  /** null when sign-in is not configured: v0.1 link-only mode. */
+  oidc: OidcConfig | null;
+  maxLoginsPerIpPer10Min: number;
   port: number;
   allowedOrigins: ReadonlySet<string>;
   trustProxy: boolean;
@@ -69,14 +83,48 @@ function bool(env: Env, name: string): boolean {
   throw new ConfigError(`${name} must be "true" or "false", got "${raw}"`);
 }
 
+function loadOidc(env: Env): OidcConfig | null {
+  const clientId = env.GOOGLE_CLIENT_ID?.trim() ?? '';
+  const clientSecret = env.GOOGLE_CLIENT_SECRET?.trim() ?? '';
+  if (clientId === '' && clientSecret === '') return null;
+  if (clientId === '' || clientSecret === '') {
+    throw new ConfigError('set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or neither');
+  }
+  const issuer = env.OIDC_ISSUER?.trim() || 'https://accounts.google.com';
+  const allowInsecure = bool(env, 'OIDC_ALLOW_INSECURE');
+  let url: URL;
+  try {
+    url = new URL(issuer);
+  } catch {
+    throw new ConfigError(`OIDC_ISSUER "${issuer}" is not a valid URL`);
+  }
+  if (url.protocol !== 'https:' && !allowInsecure) {
+    throw new ConfigError('OIDC_ISSUER must use https (OIDC_ALLOW_INSECURE is for tests only)');
+  }
+  return { issuer, clientId, clientSecret, allowInsecure };
+}
+
 /** Reads and validates configuration; throws ConfigError with a readable message. */
 export function loadConfig(env: Env): Config {
   const databaseUrl = required(env, 'DATABASE_URL');
   if (!/^postgres(ql)?:\/\//.test(databaseUrl)) {
     throw new ConfigError('DATABASE_URL must start with postgres:// or postgresql://');
   }
+  const publicUrl = (env.PUBLIC_URL?.trim() || 'http://localhost:8080').replace(/\/$/, '');
+  let parsedPublic: URL;
+  try {
+    parsedPublic = new URL(publicUrl);
+  } catch {
+    throw new ConfigError(`PUBLIC_URL "${publicUrl}" is not a valid URL`);
+  }
+  if (parsedPublic.origin !== publicUrl) {
+    throw new ConfigError(`PUBLIC_URL must be an origin like https://pad.example.com`);
+  }
   return {
     databaseUrl,
+    publicUrl,
+    oidc: loadOidc(env),
+    maxLoginsPerIpPer10Min: positiveInt(env, 'MAX_LOGINS_PER_IP_PER_10_MIN', 20),
     port: positiveInt(env, 'PORT', 8080, 65535),
     allowedOrigins: parseOrigins(required(env, 'ALLOWED_ORIGINS')),
     trustProxy: bool(env, 'TRUST_PROXY'),
