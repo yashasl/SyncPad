@@ -180,3 +180,73 @@ applied`; run 2 → `migrations: 0 applied (none), 1 already applied`.
   never edit an applied migration; add a new numbered file.
 - In this local test the tables are owned by `postgres`; the non-superuser app role is
   created by the Docker init script in P7.
+
+## P4 — HTTP + WebSocket sync server (2026-12-06)
+
+**Dependencies** (verified with `npm view`, pinned exactly): `ws` 8.23.1 (spec: WebSocket
+server; ESM wrapper exports `WebSocketServer`), `@types/ws` 8.18.2 (dev). Option names
+checked in `@types/ws` (`noServer`, `maxPayload`, `handleUpgrade`) and `@types/pg`
+(`statement_timeout`, `query_timeout`, `connectionTimeoutMillis`).
+
+**What was built** (`apps/server/src`)
+
+- `config.ts` — env validation, fails fast with `ConfigError` (`invalid configuration: …`).
+  `ALLOWED_ORIGINS` entries must be exact origins.
+- `protocol.ts` — strict parsing: exact keys, types, UUID clientId, `1 <= n <= MAX_N`,
+  client id 1–64 chars, `ch` exactly one UTF-16 code unit, `id.n > parent.n`.
+- `store.ts` — history pages (`seq > since ORDER BY seq LIMIT 2000`); append transaction per
+  spec (row-locked `UPDATE … RETURNING last_seq`, `INSERT … ON CONFLICT DO NOTHING
+RETURNING seq`, ROLLBACK on duplicate); dependency check against stored `op_key`s;
+  document row created on the first accepted op; op cap via `op_count < MAX_OPS_PER_DOC`.
+  All SQL parameterized.
+- `server.ts` — `/health` (`SELECT 1` → 200/503), `/ws` upgrade with Origin check (403),
+  per-IP and per-doc connection caps (429 before upgrade), non-UUID doc → error + 1008,
+  hello within 5 s, clientId binding + forged-insert rejection, per-socket token bucket,
+  new-documents-per-IP-per-hour window, `maxPayload` 16 KB, 30 s ping/pong heartbeat,
+  per-document op queue (ops stored and broadcast in order), broadcast to every socket
+  including the sender, and graceful `close()` (stop accepting, drain op queues, close
+  sockets with 1001).
+- `index.ts` — config, pool, migrations on startup, SIGTERM/SIGINT shutdown,
+  `uncaughtException`/`unhandledRejection` handlers that log and exit.
+- `limits.ts` — `TokenBucket`, `SlidingWindowCounter`, `ConnectionCounter`.
+
+**Decisions**
+
+- Broadcasts that arrive while a socket's history is still loading are queued and flushed
+  after the last page (only `seq > last history seq`). The socket joins the room _before_
+  the history query, so a client never sees seq N before an older op and can safely
+  reconnect with `since = last seq received`.
+- Connection-limit rejections are HTTP 429 before the upgrade (no socket is held). Protocol
+  violations are `{type:"error"}` + close 1008. Server/DB failures close with 1011 so the
+  client retries instead of giving up.
+- Lone surrogates are accepted in `ch` (an emoji typed in a textarea becomes two inserts).
+- `X-Forwarded-For` is read only when `TRUST_PROXY=true`, using the right-most entry (the one
+  added by the trusted nginx).
+- Logs never contain op characters, document text or document ids (the id is the share
+  capability).
+- Postgres `jsonb` reorders object keys, so history ops come back as
+  `{"t","ch","id","parent"}`; clients match ops by `t` + id key, not by JSON text.
+- Vitest resolves workspace sources via `ssr.resolve.conditions` (custom condition + Vite's
+  default server conditions); dev uses `tsx --conditions=@syncpad/source`.
+
+**Gate** (server started with `tsx` against Postgres 16.16, port 18080)
+
+- Startup log: `migrations done … ["001_init.sql"]`, `listening … 18080`.
+- `GET /health` → `200 {"status":"ok"}`.
+- Manual ws script: `history {ops:[],done:true}`, then `op seq 1` echoed back identical to
+  the sent op; a second client's history contained it.
+- Bad Origin (`https://evil.example`) → `HTTP 403`.
+- Bug found and fixed during the gate: with Postgres paused (`docker pause`), `/health` hung
+  for 12 s (curl `000`) because `statement_timeout` is enforced by the paused server. Added
+  pool `query_timeout` and `connectionTimeoutMillis`; re-test → `503 {"status":"unavailable"}`
+  after 6.0 s, then `200` after unpause.
+- `npm test` → crdt 38 passed, server 46 passed (config, protocol, limits);
+  `npm run test:integration` → 5 passed; lint, typecheck, build → exit 0.
+
+**Known limitations**
+
+- Rate-limit and new-document counters are in memory (reset on restart, per process).
+  Single server process only (no Redis, out of scope).
+- Graceful shutdown on SIGTERM is not exercised on Windows (no POSIX signals); it is
+  verified in Docker in P7.
+- The adversarial behaviours are implemented here and get their real-Postgres tests in P5.

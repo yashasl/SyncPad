@@ -8,14 +8,19 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:integration": "vitest run --config vitest.integration.config.mjs",
-    "migrate": "tsx src/migrate-cli.ts"
+    "migrate": "tsx src/migrate-cli.ts",
+    "dev": "tsx watch --conditions=@syncpad/source src/index.ts",
+    "start": "node dist/index.js",
+    "test": "vitest run"
   },
   "dependencies": {
     "@syncpad/crdt": "0.0.0",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@types/pg": "8.23.1",
+    "@types/ws": "8.18.2",
     "tsx": "4.23.15"
   }
 }
