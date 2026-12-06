@@ -1,0 +1,62 @@
+name: CD
+
+# Publishes images only after CI has passed for a push to main.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish images to GHCR
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Log in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      - name: Build and push
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"  # GHCR names must be lowercase
+          for app in server web; do
+            image="ghcr.io/${owner}/syncpad-${app}"
+            docker build -f "apps/${app}/Dockerfile" \
+              --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+              --label "org.opencontainers.image.revision=${SHA}" \
+              -t "${image}:${SHA}" -t "${image}:latest" .
+            docker push "${image}:${SHA}"
+            docker push "${image}:latest"
+          done
+      - name: Log out
+        if: always()
+        run: docker logout ghcr.io
+
+  deploy:
+    name: Deploy (disabled)
+    needs: publish
+    # Hosting is out of scope for v0.1. Enable this job once a target environment exists
+    # (pull ghcr.io/<owner>/syncpad-{server,web}:<sha> and roll the compose stack there).
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "No deployment target configured yet."
