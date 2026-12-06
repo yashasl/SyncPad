@@ -339,3 +339,59 @@ checked in their `.d.ts` files.
   only the merge position relative to concurrent edits can differ.
 - No browser (DOM) tests; the React layer is thin and the logic lives in `SyncClient`.
 - Emoji are two UTF-16 code units; concurrent edits between the halves can garble them.
+
+## P7 — Docker images and compose (2026-12-06)
+
+**Images verified** (Docker Hub tag list, then `docker pull` and `docker run`):
+`node:26.14-alpine` (`node -v` → `v26.14.0`, same as `.nvmrc`),
+`nginxinc/nginx-unprivileged:1.30-alpine` (stable; `id` → `uid=101(nginx)`,
+`nginx/1.30.6`, listens on 8080, pid and temp paths in `/tmp`), `postgres:16` (16.16).
+
+**What was built**
+
+- `apps/server/Dockerfile` — multi-stage, repo-root context; runtime stage runs
+  `npm ci --omit=dev -w @syncpad/server`, copies only `dist/` + migrations, `USER node`,
+  healthcheck via `fetch('/health')`.
+- `apps/web/Dockerfile` — builds crdt + web, serves `dist` from nginx-unprivileged with
+  `apps/web/nginx.conf` (static files, `/ws` with upgrade headers, `/api` and `/health`
+  proxied, security headers, `limit_req`/`limit_conn`, `server_tokens off`,
+  `client_max_body_size 16k`, `X-Forwarded-For` overwritten with `$remote_addr`).
+- `docker/postgres/init/01-app-role.sh` — creates `syncpad_app` (no superuser/createdb/
+  createrole) with its own `syncpad` schema and `search_path`; `CREATE` on `public` revoked.
+- `docker-compose.yml` — postgres (healthcheck, named volume, not published, internal
+  `backend` network), server (`TRUST_PROXY=true`, app-role URL only), web (host port
+  8080); server and web are `read_only` with tmpfs `/tmp`, `cap_drop: [ALL]`,
+  `no-new-privileges`.
+- `scripts/smoke.mjs` (`npm run smoke`) — 19 checks through http://localhost:8080.
+
+**Problem found and fixed**: the first smoke run failed
+`Postgres port 5432 is not reachable from the host`. The listener was a native Windows
+PostgreSQL service (pid 7972) unrelated to SyncPad; `docker ps` showed the compose Postgres
+as `5432/tcp` with no host mapping. A host-port probe cannot tell whose Postgres answers, so
+the check now reads the compose service's `Publishers` (`PublishedPort` must be 0) and fails
+if Docker cannot be queried.
+
+**Gate**
+
+- `docker compose up --build -d` → postgres, server, web all `(healthy)`; server log
+  `migrations done ["001_init.sql"]` (as `syncpad_app`).
+- `npm run smoke` → 19/19 PASS, `SMOKE OK` (health, CSP ×5, nosniff, no-referrer,
+  Permissions-Policy, no nginx version, headers on assets, bad/missing Origin → 403, two
+  clients converge, late joiner matches history, `limit_req` 39/60 → 429, `limit_conn` 21st
+  `/ws` → 429 from nginx, Postgres not published).
+- Container checks: server uid 1000, web uid 101; `touch /probe` → `Read-only file system`,
+  `/tmp` writable; `CapDrop [ALL]`, `no-new-privileges:true`; `syncpad_app` `rolsuper=f`,
+  owns `syncpad.{schema_migrations,documents,operations}`,
+  `has_schema_privilege(…'public','CREATE') = f`; `POSTGRES_PASSWORD` absent from the
+  server env.
+- `docker compose stop server` → log `shutting down {"reason":"SIGTERM"}`, exit code 0.
+  After restarting server and Postgres, `syncpad.operations` still had 42 rows and the
+  server logged `migrations done []`.
+- `docker compose down -v` → volume `syncpad_pgdata` removed.
+
+**Known limitations**
+
+- Passwords in `.env` are inserted into `DATABASE_URL` as-is; use URL-safe characters (or
+  percent-encode them).
+- TLS is not terminated in this stack; production must sit behind an HTTPS proxy/load
+  balancer (`wss://`).

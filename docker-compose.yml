@@ -1,0 +1,76 @@
+# Usage: cp .env.example .env && docker compose up --build
+# Then open http://localhost:8080
+name: syncpad
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: syncpad
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      APP_DB_USER: ${APP_DB_USER:?set APP_DB_USER in .env}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d syncpad']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [backend]
+    # Not published to the host.
+
+  server:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    image: syncpad-server:local
+    environment:
+      # The app role only; the superuser password is never given to the server.
+      DATABASE_URL: postgres://${APP_DB_USER}:${APP_DB_PASSWORD}@postgres:5432/syncpad
+      PORT: '8080'
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS in .env}
+      TRUST_PROXY: 'true'
+      MAX_CONNECTIONS_PER_IP: ${MAX_CONNECTIONS_PER_IP:-20}
+      MAX_CONNECTIONS_PER_DOC: ${MAX_CONNECTIONS_PER_DOC:-50}
+      OPS_PER_SECOND: ${OPS_PER_SECOND:-50}
+      OPS_BURST: ${OPS_BURST:-200}
+      MAX_OPS_PER_DOC: ${MAX_OPS_PER_DOC:-200000}
+      MAX_NEW_DOCS_PER_IP_PER_HOUR: ${MAX_NEW_DOCS_PER_IP_PER_HOUR:-30}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-5000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    networks: [backend, frontend]
+    stop_grace_period: 15s
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    image: syncpad-web:local
+    ports:
+      - '8080:8080'
+    depends_on:
+      server:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    networks: [frontend]
+
+volumes:
+  pgdata:
+
+networks:
+  frontend:
+  # No route to the outside world: only the server can reach Postgres.
+  backend:
+    internal: true

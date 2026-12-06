@@ -58,9 +58,25 @@ Server integration tests run against a real Postgres: `apps/server/src/server.in
 | Config validated at startup                                 | `config.test.ts`                                                                                                                                       |
 | `/health` 503 when the DB does not answer                   | manual check in PROGRESS.md (P4)                                                                                                                       |
 
-Controls added with the Docker setup (nginx headers, `limit_req`/`limit_conn`, non-root
-containers, read-only filesystems, unpublished Postgres) are listed here with their smoke
-checks in P7; supply-chain checks (`npm audit`, CodeQL, Dependabot) in P8.
+### Docker / nginx layer
+
+Checked by `scripts/smoke.mjs` (`npm run smoke`) against `docker compose up`, and by the
+manual container checks recorded in PROGRESS.md (P7).
+
+| Control                                                                                                    | Check                                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| CSP (`default-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'`) | smoke: `CSP has …` (5 checks)                                                                                              |
+| `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`                    | smoke: header checks, also on hashed assets                                                                                |
+| `server_tokens off`                                                                                        | smoke: `Server header has no version`                                                                                      |
+| Origin check through the proxy                                                                             | smoke: `bad Origin -> 403`, `missing Origin -> 403`                                                                        |
+| nginx `limit_req` on `/api`                                                                                | smoke: `nginx limit_req returns 429 under a burst`                                                                         |
+| nginx `limit_conn` on `/ws`                                                                                | smoke: `nginx limit_conn refuses the 21st /ws connection`                                                                  |
+| Postgres not published                                                                                     | smoke: `compose postgres service publishes no host port`; backend network is `internal`                                    |
+| Non-root, read-only root FS, `cap_drop: [ALL]`, `no-new-privileges`                                        | P7 manual check: uid 1000 / 101, `touch /` fails, `HostConfig` values                                                      |
+| App connects as a non-superuser that owns only its tables                                                  | P7 manual check: `syncpad_app` `rolsuper=f`, owns `syncpad.*`, no CREATE on `public`; server env has no superuser password |
+| `client_max_body_size 16k`                                                                                 | configured in `apps/web/nginx.conf`                                                                                        |
+
+Supply-chain checks (`npm audit`, CodeQL, Dependabot) are added with CI in P8.
 
 ## Reporting a vulnerability
 
