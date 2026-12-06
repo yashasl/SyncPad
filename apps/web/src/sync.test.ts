@@ -299,3 +299,44 @@ describe('IME composition', () => {
     expect(client.lastSeq).toBe(seq);
   });
 });
+
+describe('access roles', () => {
+  it('records the role announced by the server', () => {
+    last().open();
+    expect(state().role).toBeNull();
+    last().receive({ type: 'access', role: 'owner' });
+    expect(state().role).toBe('owner');
+  });
+
+  it('turns no input into ops for a viewer and restores the text', () => {
+    last().open();
+    last().receive({ type: 'access', role: 'editor' });
+    client.localChange('ab', { start: 2, end: 2 });
+    last().receive({ type: 'access', role: 'viewer' });
+    const sent = opsSent(last()).length;
+    client.localChange('abX', { start: 3, end: 3 });
+    expect(opsSent(last())).toHaveLength(sent);
+    expect(state().text).toBe('ab');
+    client.compositionStart();
+    client.compositionEnd('abか', { start: 3, end: 3 });
+    expect(opsSent(last())).toHaveLength(sent);
+    expect(client.rga.text()).toBe('ab');
+  });
+
+  it('shows FORBIDDEN and stops reconnecting when access is removed', () => {
+    last().open();
+    last().receive({ type: 'access', role: 'editor' });
+    last().receive({ type: 'error', code: 'FORBIDDEN', message: 'your access was removed' });
+    last().drop(1008, 'FORBIDDEN');
+    expect(state().status).toBe('error');
+    expect(state().error).toBe('FORBIDDEN: your access was removed');
+    expect(timers).toHaveLength(0);
+  });
+
+  it('reconnects after a normal close (e.g. signed out elsewhere)', () => {
+    last().open();
+    last().drop(1000, 'signed out');
+    expect(state().status).toBe('offline');
+    expect(timers).toHaveLength(1);
+  });
+});

@@ -3,6 +3,7 @@ import { ConfigError, loadConfig } from './config.js';
 import { errorFields, jsonLogger as log } from './logger.js';
 import { migrate } from './migrate.js';
 import { createSyncServer, type SyncServer } from './server.js';
+import { Accounts } from './accounts.js';
 import { Store } from './store.js';
 
 let server: SyncServer | undefined;
@@ -62,7 +63,7 @@ async function main(): Promise<void> {
   const { applied } = await migrate(pool);
   log.info('migrations done', { applied });
 
-  server = createSyncServer(config, new Store(pool, config.maxOpsPerDoc), log);
+  server = createSyncServer(config, new Store(pool, config.maxOpsPerDoc), new Accounts(pool), log);
   server.http.listen(config.port, () => {
     log.info('listening', { port: config.port });
   });

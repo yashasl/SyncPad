@@ -14,6 +14,7 @@ export type ErrorCode =
   | 'RATE_LIMITED'
   | 'DOC_FULL'
   | 'TOO_MANY_DOCS'
+  | 'FORBIDDEN'
   | 'SERVER_ERROR';
 
 export class ProtocolError extends Error {

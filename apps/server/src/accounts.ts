@@ -1,0 +1,204 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { Pool } from 'pg';
+
+export type Role = 'owner' | 'editor' | 'viewer';
+export type LinkAccess = 'none' | 'view' | 'edit';
+
+export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface User {
+  id: string;
+  email: string;
+  name: string | null;
+}
+
+export interface Session {
+  sessionId: string;
+  user: User;
+}
+
+export interface Member extends User {
+  role: Role;
+}
+
+export interface IdentityClaims {
+  issuer: string;
+  subject: string;
+  email: string;
+  name: string | null;
+}
+
+export class EmailInUseError extends Error {
+  constructor() {
+    super('this email is already linked to another account');
+    this.name = 'EmailInUseError';
+  }
+}
+
+export function hashToken(token: string): Buffer {
+  return createHash('sha256').update(token, 'utf8').digest();
+}
+
+const ROLE_RANK: Record<Role, number> = { viewer: 1, editor: 2, owner: 3 };
+
+/** Effective access: an explicit membership wins, otherwise the document's link access. */
+export function effectiveRole(memberRole: Role | null, linkAccess: LinkAccess): Role | null {
+  if (memberRole) return memberRole;
+  if (linkAccess === 'edit') return 'editor';
+  if (linkAccess === 'view') return 'viewer';
+  return null;
+}
+
+export function canEdit(role: Role | null): boolean {
+  return role !== null && ROLE_RANK[role] >= ROLE_RANK.editor;
+}
+
+/** Users, sessions and document permissions. All SQL is parameterized. */
+export class Accounts {
+  constructor(private readonly pool: Pool) {}
+
+  /** Creates or updates the user for a verified identity. */
+  async upsertUser(claims: IdentityClaims): Promise<User> {
+    try {
+      const { rows } = await this.pool.query<User>(
+        `INSERT INTO users (issuer, subject, email, name) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (issuer, subject) DO UPDATE SET email = EXCLUDED.email, name = EXCLUDED.name
+         RETURNING id, email, name`,
+        [claims.issuer, claims.subject, claims.email, claims.name],
+      );
+      return rows[0] as User;
+    } catch (err) {
+      if ((err as { code?: string }).code === '23505') throw new EmailInUseError();
+      throw err;
+    }
+  }
+
+  /** Creates a session and returns the raw token (only its hash is stored). */
+  async createSession(userId: string): Promise<string> {
+    const token = randomBytes(32).toString('base64url');
+    await this.pool.query(
+      `INSERT INTO sessions (user_id, token_hash, expires_at)
+       VALUES ($1, $2, now() + make_interval(secs => $3))`,
+      [userId, hashToken(token), SESSION_TTL_MS / 1000],
+    );
+    return token;
+  }
+
+  async sessionForToken(token: string): Promise<Session | null> {
+    const { rows } = await this.pool.query<{
+      session_id: string;
+      id: string;
+      email: string;
+      name: string | null;
+    }>(
+      `SELECT s.id AS session_id, u.id, u.email, u.name
+         FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = $1 AND s.expires_at > now()`,
+      [hashToken(token)],
+    );
+    const r = rows[0];
+    return r ? { sessionId: r.session_id, user: { id: r.id, email: r.email, name: r.name } } : null;
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.pool.query('DELETE FROM sessions WHERE id = $1', [sessionId]);
+  }
+
+  async deleteExpiredSessions(): Promise<number> {
+    const r = await this.pool.query('DELETE FROM sessions WHERE expires_at <= now()');
+    return r.rowCount ?? 0;
+  }
+
+  /**
+   * The role a socket has right now. A session only counts while it is unexpired, so an
+   * expired or deleted session falls back to link access. A document that does not exist
+   * yet is open ("anyone with the link"), as in v0.1.
+   */
+  async roleFor(docId: string, sessionId: string | null): Promise<Role | null> {
+    const { rows } = await this.pool.query<{ link_access: LinkAccess; member_role: Role | null }>(
+      `SELECT d.link_access,
+              (SELECT m.role FROM document_members m JOIN sessions s ON s.user_id = m.user_id
+                WHERE m.doc_id = d.id AND s.id = $2 AND s.expires_at > now()) AS member_role
+         FROM documents d WHERE d.id = $1`,
+      [docId, sessionId],
+    );
+    const r = rows[0];
+    if (!r) return 'editor';
+    return effectiveRole(r.member_role, r.link_access);
+  }
+
+  /** Creates a private document owned by `userId`. */
+  async createDocument(docId: string, userId: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`INSERT INTO documents (id, link_access) VALUES ($1, 'none')`, [docId]);
+      await client.query(
+        `INSERT INTO document_members (doc_id, user_id, role) VALUES ($1, $2, 'owner')`,
+        [docId, userId],
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async memberRole(docId: string, userId: string): Promise<Role | null> {
+    const { rows } = await this.pool.query<{ role: Role }>(
+      'SELECT role FROM document_members WHERE doc_id = $1 AND user_id = $2',
+      [docId, userId],
+    );
+    return rows[0]?.role ?? null;
+  }
+
+  async linkAccess(docId: string): Promise<LinkAccess | null> {
+    const { rows } = await this.pool.query<{ link_access: LinkAccess }>(
+      'SELECT link_access FROM documents WHERE id = $1',
+      [docId],
+    );
+    return rows[0]?.link_access ?? null;
+  }
+
+  async setLinkAccess(docId: string, access: LinkAccess): Promise<void> {
+    await this.pool.query('UPDATE documents SET link_access = $2 WHERE id = $1', [docId, access]);
+  }
+
+  async members(docId: string): Promise<Member[]> {
+    const { rows } = await this.pool.query<Member>(
+      `SELECT u.id, u.email, u.name, m.role
+         FROM document_members m JOIN users u ON u.id = m.user_id
+        WHERE m.doc_id = $1
+        ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, lower(u.email)`,
+      [docId],
+    );
+    return rows;
+  }
+
+  async userByEmail(email: string): Promise<User | null> {
+    const { rows } = await this.pool.query<User>(
+      'SELECT id, email, name FROM users WHERE lower(email) = lower($1)',
+      [email],
+    );
+    return rows[0] ?? null;
+  }
+
+  /** Sets (or with role null removes) a non-owner membership. */
+  async setMember(docId: string, userId: string, role: 'editor' | 'viewer' | null): Promise<void> {
+    if (role === null) {
+      await this.pool.query(
+        `DELETE FROM document_members WHERE doc_id = $1 AND user_id = $2 AND role <> 'owner'`,
+        [docId, userId],
+      );
+      return;
+    }
+    await this.pool.query(
+      `INSERT INTO document_members (doc_id, user_id, role) VALUES ($1, $2, $3)
+       ON CONFLICT (doc_id, user_id) DO UPDATE SET role = EXCLUDED.role
+       WHERE document_members.role <> 'owner'`,
+      [docId, userId, role],
+    );
+  }
+}

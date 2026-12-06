@@ -1,0 +1,14 @@
+# TEST ONLY. Points the server at the fake OpenID provider (scripts/fake-oidc.mjs) that
+# `npm run smoke:auth` starts on the host. Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.auth-test.yml up --build -d --wait
+#   npm run smoke:auth
+services:
+  server:
+    environment:
+      OIDC_ISSUER: http://host.docker.internal:9000
+      OIDC_ALLOW_INSECURE: 'true'
+      GOOGLE_CLIENT_ID: fake-client-id
+      GOOGLE_CLIENT_SECRET: fake-client-secret
+      MAX_LOGINS_PER_IP_PER_10_MIN: '100'
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'

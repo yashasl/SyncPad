@@ -54,6 +54,7 @@ class Client {
     this.ws.on('message', (data) => {
       const msg = JSON.parse(data.toString());
       if (msg.type === 'error') throw new Error(`server error ${msg.code}: ${msg.message}`);
+      if (msg.type === 'access') return; // role announcement (v0.2)
       const ops = msg.type === 'history' ? msg.ops : [{ seq: msg.seq, op: msg.op }];
       for (const { seq, op } of ops) {
         this.rga.apply(op);
@@ -148,18 +149,23 @@ check(
   `${statuses.filter((s) => s === 429).length}/60 limited`,
 );
 
-// 7. nginx limit_conn on /ws (20 per IP); the 21st connection is refused by nginx.
+// 7. nginx limit_conn on /ws (20 per IP). Other clients from this machine (e.g. an open
+// browser tab) also count, so open sockets until one is refused instead of assuming exactly 20.
 await sleep(1000);
 const held = [];
-for (let i = 0; i < 20; i++) {
+let refused = null;
+for (let i = 0; i < 25 && !refused; i++) {
   const r = await tryUpgrade(`${WS_BASE}/ws?doc=${randomUUID()}`, ORIGIN);
   if (r.ws) held.push(r.ws);
+  else refused = r;
 }
-const extra = await tryUpgrade(`${WS_BASE}/ws?doc=${randomUUID()}`, ORIGIN);
 check(
-  'nginx limit_conn refuses the 21st /ws connection',
-  held.length === 20 && extra.status === 429 && /nginx/i.test(extra.body ?? ''),
-  `held ${held.length}, extra ${extra.status}`,
+  'nginx limit_conn refuses /ws connections beyond 20 per IP',
+  refused?.status === 429 &&
+    /nginx/i.test(refused.body ?? '') &&
+    held.length <= 20 &&
+    held.length >= 1,
+  `held ${held.length} before refusal, status ${refused?.status}`,
 );
 for (const ws of held) ws.terminate();
 

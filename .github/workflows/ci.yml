@@ -76,19 +76,21 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - name: Start the stack
+      - name: Start the stack (with the test OpenID provider override)
         run: |
           cp .env.example .env
-          docker compose up --build -d --wait --wait-timeout 180
+          docker compose -f docker-compose.yml -f docker-compose.auth-test.yml up --build -d --wait --wait-timeout 180
           docker compose ps
       - name: Smoke test
         run: npm run smoke
+      - name: Sign-in smoke test (fake OpenID provider)
+        run: npm run smoke:auth
       - name: Logs on failure
         if: failure()
         run: docker compose logs --no-color
       - name: Tear down
         if: always()
-        run: docker compose down -v
+        run: docker compose -f docker-compose.yml -f docker-compose.auth-test.yml down -v
 
   codeql:
     name: CodeQL (JavaScript/TypeScript)

@@ -44,9 +44,15 @@ export class Store {
   /**
    * Stores an op and assigns the next per-document seq. The documents row lock serializes
    * writers of one document, so seq order equals commit order. `mayCreateDoc` is asked only
-   * when this op would create the document.
+   * when this op would create the document. A document created by a signed-in user
+   * (`creatorUserId`) is private (link access 'none') and owned by that user.
    */
-  async append(docId: string, op: Op, mayCreateDoc: () => boolean): Promise<AppendResult> {
+  async append(
+    docId: string,
+    op: Op,
+    mayCreateDoc: () => boolean,
+    creatorUserId: string | null = null,
+  ): Promise<AppendResult> {
     const dep = dependencyKey(op);
     if (dep !== null) {
       // Ops are never removed individually, so an existing dependency stays existing.
@@ -61,7 +67,7 @@ export class Store {
     let broken: Error | undefined;
     try {
       await client.query('BEGIN');
-      const result = await this.appendInTx(client, docId, op, mayCreateDoc);
+      const result = await this.appendInTx(client, docId, op, mayCreateDoc, creatorUserId);
       await client.query(result.status === 'stored' ? 'COMMIT' : 'ROLLBACK');
       return result;
     } catch (err) {
@@ -78,6 +84,7 @@ export class Store {
     docId: string,
     op: Op,
     mayCreateDoc: () => boolean,
+    creatorUserId: string | null,
   ): Promise<AppendResult> {
     let seq = await this.nextSeq(client, docId);
     let createdDoc = false;
@@ -87,13 +94,19 @@ export class Store {
       if (exists.rowCount !== 0) return { status: 'doc-full' };
       if (!mayCreateDoc()) return { status: 'doc-quota' };
       const created = await client.query<{ last_seq: string }>(
-        `INSERT INTO documents (id, last_seq, op_count) VALUES ($1, 1, 1)
+        `INSERT INTO documents (id, last_seq, op_count, link_access) VALUES ($1, 1, 1, $2)
          ON CONFLICT (id) DO NOTHING RETURNING last_seq`,
-        [docId],
+        [docId, creatorUserId === null ? 'edit' : 'none'],
       );
       if (created.rowCount === 1) {
         seq = toSeq(created.rows[0]?.last_seq);
         createdDoc = true;
+        if (creatorUserId !== null) {
+          await client.query(
+            `INSERT INTO document_members (doc_id, user_id, role) VALUES ($1, $2, 'owner')`,
+            [docId, creatorUserId],
+          );
+        }
       } else {
         // Another connection created it concurrently; its row is committed now.
         seq = await this.nextSeq(client, docId);

@@ -1,14 +1,19 @@
 # Security Policy
 
-## Access model in v0.1
+## Access model
 
-SyncPad v0.1 has no accounts. A document is identified by a random UUID v4 in the URL
-(`?doc=<uuid>`), and **anyone who holds the link can read and edit the document**, like an
-"anyone with the link can edit" share link. Treat a SyncPad link as a secret. Accounts and
-per-document roles are planned for v0.2.
+**v0.2 (accounts and roles).** Users sign in with Google (OpenID Connect); SyncPad stores no
+passwords. Each document has members with a role (`owner`, `editor`, `viewer`) and a
+link access level (`none`, `view`, `edit`). A signed-in user's new documents are
+private (`none`). When sign-in is not configured (no Google client in `.env`), SyncPad
+runs in v0.1 mode.
 
-Production must be served over TLS (`https://` / `wss://`); otherwise the link and every
-edit travel in clear text. Local development over plain `http://localhost` is fine.
+**v0.1 documents** (created anonymously) keep "anyone with the link can edit": the random
+UUID v4 in the URL (`?doc=<uuid>`) is the capability, so treat such a link as a secret.
+
+Production must be served over TLS (`https://` / `wss://`); set `PUBLIC_URL` to the
+https origin so session cookies are marked `Secure`. Local development over plain
+`http://localhost` is fine.
 
 ## Threat model (v0.1)
 
@@ -29,8 +34,7 @@ delete any text (including other people's), and keep doing so within the rate li
   the first accepted op, `statement_timeout`);
 - inject SQL (every query is parameterized; the doc id must be a UUID).
 
-**Out of scope for v0.1**: authentication and authorization, protection against someone who
-legitimately has the link, end-to-end encryption, distributed denial of service, and
+**Out of scope for v0.1 documents**: protection against someone who legitimately has the link, end-to-end encryption, distributed denial of service, and
 multi-process rate limiting (limits are in memory, per server process).
 
 ## Controls and the tests that prove them
@@ -57,6 +61,40 @@ Server integration tests run against a real Postgres: `apps/server/src/server.in
 | Dead sockets dropped (heartbeat)                            | `terminates sockets that miss a heartbeat pong`                                                                                                        |
 | Config validated at startup                                 | `config.test.ts`                                                                                                                                       |
 | `/health` 503 when the DB does not answer                   | manual check in PROGRESS.md (P4)                                                                                                                       |
+
+### Accounts and roles (v0.2)
+
+Threat model additions: an attacker **cannot** sign in as someone else (OIDC authorization
+code flow with PKCE, `state` bound to an HttpOnly cookie, `nonce`, ID token signature,
+issuer, audience and expiry checked, verified email required); **cannot** steal a usable
+session from the database (only SHA-256 hashes of 32-byte random tokens are stored);
+**cannot** make a signed-in user's browser change data cross-site (Origin + JSON content
+type on every state-changing request, SameSite=Lax cookies, Origin check on the WebSocket);
+**cannot** read or change another owner's sharing settings (IDOR checks; non-owners get 404);
+and **cannot** keep editing after access is revoked (role re-checked on every op, sockets
+closed on revoke). A signed-in member who legitimately has access can of course do what
+their role allows. Google is the identity provider; its account security is out of scope.
+
+Tests: `apps/server/src/auth.int.test.ts` (real Postgres, fake OpenID provider that signs
+real RS256 tokens: `scripts/fake-oidc.mjs`), `auth.test.ts`, and `scripts/smoke-auth.mjs`
+against the Docker stack.
+
+| Control                                                                                                             | Test                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign-in flow, cookie `HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`, only the token hash stored, 7-day expiry     | `signs in, sets a hardened session cookie and stores only its hash`; smoke:auth                                                                                 |
+| `Secure` cookie when served over https                                                                              | `marks the cookie Secure when PUBLIC_URL is https`                                                                                                              |
+| Forged `state`, wrong/missing `nonce`, wrong signing key, wrong `aud`, wrong `iss`, expired token, unverified email | `rejects …` (8 cases); smoke:auth `forged state is rejected`                                                                                                    |
+| Login CSRF / replayed authorization response                                                                        | `rejects a callback from a browser that did not start the login`, `accepts each authorization response only once`                                               |
+| No open redirect after login                                                                                        | `never redirects off-site after login`; `safeReturnTo` unit tests                                                                                               |
+| Sign-in rate limit per IP                                                                                           | `rate limits sign-in attempts per IP`                                                                                                                           |
+| Expired session is ignored                                                                                          | `ignores an expired session`                                                                                                                                    |
+| Logout deletes the session and closes its sockets                                                                   | `logout deletes the session, clears the cookie and closes its sockets`; smoke:auth                                                                              |
+| CSRF: allowed Origin + JSON on state-changing requests                                                              | `requires an allowed Origin and a JSON content type`; smoke:auth                                                                                                |
+| Private documents closed to anonymous users and non-members                                                         | `keeps a private document closed to anonymous users and non-members`; smoke:auth                                                                                |
+| Viewer ops rejected                                                                                                 | `lets a viewer read live but rejects every op it sends`; smoke:auth                                                                                             |
+| Revoke closes sockets; downgrade applies live                                                                       | `closes a member socket immediately when access is revoked`, `downgrades an editor to viewer without disconnecting`, `applies link access to anonymous sockets` |
+| IDOR on members and link access                                                                                     | `blocks IDOR: another user cannot read or change members or link access`; smoke:auth                                                                            |
+| Tokens, emails and document ids never logged                                                                        | `never logs session tokens, emails or document ids`                                                                                                             |
 
 ### Docker / nginx layer
 

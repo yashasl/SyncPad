@@ -2,6 +2,9 @@ import { STATUS_CODES, createServer, type IncomingMessage, type Server } from 'n
 import type { Duplex } from 'node:stream';
 import type { Op } from '@syncpad/crdt';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
+import { canEdit, type Accounts, type Role } from './accounts.js';
+import { SESSION_COOKIE, createApi, parseCookies } from './api.js';
+import { OidcLogin } from './auth.js';
 import type { Config } from './config.js';
 import { ConnectionCounter, SlidingWindowCounter, TokenBucket } from './limits.js';
 import { errorFields, type Logger } from './logger.js';
@@ -16,6 +19,10 @@ interface Conn {
   readonly ip: string;
   readonly docId: string | null;
   readonly bucket: TokenBucket;
+  /** Session the socket was opened with (null = anonymous, link access only). */
+  readonly sessionId: string | null;
+  readonly userId: string | null;
+  role: Role | null;
   clientId: string | null;
   /** False until the full history has been sent; broadcasts are queued meanwhile. */
   ready: boolean;
@@ -53,18 +60,41 @@ function rejectUpgrade(socket: Duplex, status: number): void {
   );
 }
 
-export function createSyncServer(config: Config, store: Store, log: Logger): SyncServer {
+export function createSyncServer(
+  config: Config,
+  store: Store,
+  accounts: Accounts,
+  log: Logger,
+): SyncServer {
   const ipConns = new ConnectionCounter(config.maxConnectionsPerIp);
   const docConns = new ConnectionCounter(config.maxConnectionsPerDoc);
   const newDocs = new SlidingWindowCounter(config.maxNewDocsPerIpPerHour, HOUR_MS);
+  const logins = new SlidingWindowCounter(config.maxLoginsPerIpPer10Min, 10 * 60 * 1000);
+  const login = config.oidc ? new OidcLogin(config.oidc, config.publicUrl) : null;
   const rooms = new Map<string, Room>();
   const conns = new Set<Conn>();
   let shuttingDown = false;
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
 
+  const api = createApi({
+    config,
+    accounts,
+    login,
+    newDocs,
+    logins,
+    log,
+    clientIp: (req) => clientIp(req),
+    reevaluate: (docId) => reevaluate(docId),
+    closeSession,
+  });
+
   const http = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    if (path.startsWith('/api/')) {
+      void api(req, res);
+      return;
+    }
     const reply = (status: number, body: unknown): void => {
       res.writeHead(status, {
         'Content-Type': 'application/json',
@@ -127,10 +157,30 @@ export function createSyncServer(config: Config, store: Store, log: Logger): Syn
     socket.once('close', () => {
       if (!handedOver) release();
     });
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      handedOver = true;
-      onConnection(ws, ip, docId, release);
-    });
+    // The session cookie decides the role; the Origin check above stops other sites from
+    // riding on it (cross-site WebSocket hijacking).
+    const token = parseCookies(req.headers.cookie).get(SESSION_COOKIE);
+    const lookup = token && token.length <= 128 ? accounts.sessionForToken(token) : null;
+    Promise.resolve(lookup).then(
+      (session) => {
+        if (socket.destroyed) return;
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          handedOver = true;
+          onConnection(
+            ws,
+            ip,
+            docId,
+            session?.sessionId ?? null,
+            session?.user.id ?? null,
+            release,
+          );
+        });
+      },
+      (err: unknown) => {
+        log.error('session lookup failed', errorFields(err));
+        rejectUpgrade(socket, 503);
+      },
+    );
   });
 
   function send(conn: Conn, msg: unknown): void {
@@ -168,12 +218,22 @@ export function createSyncServer(config: Config, store: Store, log: Logger): Syn
     }
   }
 
-  function onConnection(ws: WebSocket, ip: string, docId: string | null, release: () => void) {
+  function onConnection(
+    ws: WebSocket,
+    ip: string,
+    docId: string | null,
+    sessionId: string | null,
+    userId: string | null,
+    release: () => void,
+  ) {
     const conn: Conn = {
       ws,
       ip,
       docId,
       bucket: new TokenBucket(config.opsPerSecond, config.opsBurst),
+      sessionId,
+      userId,
+      role: null,
       clientId: null,
       ready: false,
       queued: [],
@@ -228,7 +288,7 @@ export function createSyncServer(config: Config, store: Store, log: Logger): Syn
       if (conn.clientId !== null) return fail(conn, 'BAD_MESSAGE', 'hello was already sent');
       clearTimeout(conn.helloTimer);
       conn.clientId = msg.clientId;
-      void sendHistory(conn, docId, msg.since);
+      void join(conn, docId, msg.since);
       return;
     }
 
@@ -254,11 +314,19 @@ export function createSyncServer(config: Config, store: Store, log: Logger): Syn
   }
 
   async function processOp(conn: Conn, docId: string, room: Room, op: Op): Promise<void> {
-    const result = await store.append(docId, op, () => newDocs.allowed(conn.ip));
+    if (conn.closing) return;
+    // Re-checked on every op, so revoked access takes effect immediately.
+    const role = await accounts.roleFor(docId, conn.sessionId);
+    if (!canEdit(role)) {
+      return fail(conn, 'FORBIDDEN', role ? 'you have view-only access' : 'you have no access');
+    }
+    const result = await store.append(docId, op, () => newDocs.allowed(conn.ip), conn.userId);
     switch (result.status) {
       case 'stored':
         if (result.createdDoc) newDocs.record(conn.ip);
         broadcast(room, { seq: result.seq, op });
+        // A signed-in creator makes the document private: re-check everyone else in it.
+        if (result.createdDoc && conn.userId !== null) await reevaluate(docId);
         return;
       case 'duplicate':
         return;
@@ -268,6 +336,49 @@ export function createSyncServer(config: Config, store: Store, log: Logger): Syn
         return fail(conn, 'DOC_FULL', 'this document has reached its maximum size');
       case 'doc-quota':
         return fail(conn, 'TOO_MANY_DOCS', 'too many new documents from this address');
+    }
+  }
+
+  /** Checks access, tells the client its role, then sends history. */
+  async function join(conn: Conn, docId: string, since: number): Promise<void> {
+    let role: Role | null;
+    try {
+      role = await accounts.roleFor(docId, conn.sessionId);
+    } catch (err) {
+      log.error('access check failed', errorFields(err));
+      return fail(conn, 'SERVER_ERROR', 'could not check access', 1011);
+    }
+    if (conn.closing) return;
+    if (role === null) return fail(conn, 'FORBIDDEN', 'you do not have access to this document');
+    conn.role = role;
+    send(conn, { type: 'access', role });
+    await sendHistory(conn, docId, since);
+  }
+
+  /** Applies permission changes to open sockets: new role, or closed when access is gone. */
+  async function reevaluate(docId: string): Promise<void> {
+    const room = rooms.get(docId);
+    if (!room) return;
+    await Promise.all(
+      [...room.conns].map(async (c) => {
+        const role = await accounts.roleFor(docId, c.sessionId);
+        if (c.closing) return;
+        if (role === null) return fail(c, 'FORBIDDEN', 'your access to this document was removed');
+        if (role !== c.role) {
+          c.role = role;
+          send(c, { type: 'access', role });
+        }
+      }),
+    );
+  }
+
+  /** On logout, close that session's sockets; the client reconnects anonymously. */
+  function closeSession(sessionId: string): void {
+    for (const c of conns) {
+      if (c.sessionId === sessionId && !c.closing) {
+        c.closing = true;
+        c.ws.close(1000, 'signed out');
+      }
     }
   }
 
@@ -308,7 +419,16 @@ export function createSyncServer(config: Config, store: Store, log: Logger): Syn
   }, config.heartbeatMs);
   heartbeat.unref();
 
-  const prune = setInterval(() => newDocs.prune(), 10 * 60 * 1000);
+  const prune = setInterval(
+    () => {
+      newDocs.prune();
+      logins.prune();
+      accounts.deleteExpiredSessions().catch((err: unknown) => {
+        log.warn('session cleanup failed', errorFields(err));
+      });
+    },
+    10 * 60 * 1000,
+  );
   prune.unref();
 
   async function close(): Promise<void> {

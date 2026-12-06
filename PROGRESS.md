@@ -464,3 +464,83 @@ nginx minor/major) and closed the PRs with an explanation.
 - Tag `v0.1.0` pushed after CI was green on the release commit.
 
 **Known limitations**: as listed in README.md. Hosting/deploy is intentionally disabled.
+
+## P10 — Accounts and roles, v0.2 (2026-12-06)
+
+**User decision**: sign-in is **Google OpenID Connect only** (no passwords); everything else in
+P10 as specified. Automated tests use a fake OpenID provider; real Google sign-in is checked
+manually by the user with their own client credentials (kept only in their local `.env`).
+
+**Dependencies** (verified with `npm view`, API checked in the installed `.d.ts` files)
+
+- `openid-client` 6.9.1 (server): OIDC discovery, PKCE, state, nonce, code grant, ID token
+  validation. Deps `jose ^6.2.18`, `oauth4webapi ^3.8.9`. `npm audit --omit=dev` → 0.
+- `jose` 6.3.0 (root dev): signs RS256 tokens in the fake provider `scripts/fake-oidc.mjs`.
+- Not added: argon2 (no passwords).
+
+**What was built**
+
+- `migrations/002_accounts.sql` — `users` (issuer + subject unique, case-insensitive unique
+  email), `sessions` (SHA-256 `token_hash`, `expires_at`), `document_members`
+  (owner/editor/viewer), `documents.link_access` (none/view/edit, default `edit` so v0.1
+  documents keep working).
+- `auth.ts` — authorization code flow with PKCE S256, `state`, `nonce`, `prompt=select_account`,
+  lazy discovery, pending logins in memory (10 min, max 10 000), verified email required,
+  `enableNonRepudiationChecks` (ID token signature checked against the provider's JWKS).
+- `api.ts` — `GET /api/me`, `GET /api/auth/google/start`, `GET /api/auth/google/callback`,
+  `POST /api/logout`, `POST /api/docs`, `GET/PUT /api/docs/:id/members`,
+  `PUT /api/docs/:id/link-access`; CSRF (allowed Origin + JSON) on every state-changing
+  request; owner-only sharing endpoints answer 404 to others (IDOR); exact-key bodies.
+- `server.ts` — session cookie read on the WebSocket upgrade; `{type:"access", role}` sent after
+  hello; role re-checked on every op; permission changes pushed to open sockets (new role, or
+  FORBIDDEN + 1008 when access is gone); logout closes that session's sockets; a signed-in user
+  who creates a document by typing becomes its owner and it starts private.
+- Session cookie: 32 random bytes, `HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`, `Secure`
+  when `PUBLIC_URL` is https. Sign-in starts rate-limited per IP.
+- Web: Sign in with Google, New private doc, Share dialog (invite by email with role, change or
+  remove members, link access), read-only textarea for viewers, sign-in error notice.
+- Docker/CI: compose passes `PUBLIC_URL`/`GOOGLE_CLIENT_*` (empty = link-only mode);
+  `docker-compose.auth-test.yml` points the server at the fake provider; CI runs `smoke` and
+  `smoke:auth`.
+
+**Spec deviations (recorded)**
+
+- Email uniqueness uses a unique index on `lower(email)` instead of `citext`: `CREATE
+EXTENSION citext` needs CREATE on the database, which the least-privilege app role lacks.
+- "Login rate limit per email" does not apply (no passwords); sign-in is limited per IP.
+- Invitees must have signed in once (no pending-invites table).
+
+**Problems found and fixed**
+
+- First auth run: 61/63. "Missing nonce" passed because the fake provider used `??`, which
+  treats `null` as unset (test bug, fixed with `'nonce' in o`). "Token signed by another key"
+  was **accepted**: openid-client, per OIDC Core 3.1.3.7, skips signature checks for ID tokens
+  received directly from a TLS token endpoint unless `enableNonRepudiationChecks` is used
+  (confirmed in its `.d.ts`). Enabled it as defense in depth; the test now passes.
+- Two existing tests had to change because P10 intentionally changes behaviour:
+  `documents` has a new column, and `hello` is now answered with an `access` frame before history.
+  Both assertions were updated to the new exact values, not loosened.
+- The base smoke `limit_conn` check failed with "held 19": an existing browser tab (the stack
+  was already running) held one `/ws` connection (`/proc/net/tcp` in nginx showed 1
+  established connection at rest). The check now opens sockets until refused and requires an
+  nginx 429 after at most 20.
+- ESLint: a redundant `as LinkAccess` cast, a `.d.mts` outside any project (added to
+  `allowDefaultProject`), and two issues in a new test; all fixed at the source.
+
+**Gate**
+
+- `npm test` → crdt 38, server 67, web 28 passed; `npm run lint`, `typecheck`, `build` → 0;
+  `npm audit --omit=dev --audit-level=high` → 0 vulnerabilities.
+- `npm run test:integration` three times → `Tests 63 passed (63)` each (29 new auth tests).
+- Mutation checks: disabling the per-op role check → the viewer test fails; disabling the
+  `email_verified` check → the unverified-email test fails. Both restored.
+- Docker (`-f docker-compose.yml -f docker-compose.auth-test.yml up --build`): server log
+  `migrations done ["002_accounts.sql"]` on the existing volume (upgrade path), all services
+  healthy; `npm run smoke` → `SMOKE OK`; `npm run smoke:auth` → 13/13 `AUTH SMOKE OK`.
+- CI and tag: see the commit after this entry.
+
+**Known limitations**
+
+- Real Google sign-in cannot run in CI; it must be checked by hand with real credentials.
+- Pending sign-ins are in memory (single process; lost on restart).
+- No ownership transfer; owners cannot be removed through the API.
