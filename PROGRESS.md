@@ -437,3 +437,30 @@ nginx minor/major) and closed the PRs with an explanation.
 
 - Repository settings (private vulnerability reporting, branch protection) are not part of
   the code; vulnerability reporting was enabled via the API, branch protection is not set.
+
+## P9 — CD and docs (2026-12-06)
+
+**What was built**
+
+- `.github/workflows/cd.yml` — `workflow_run` on CI `completed` for `main`; publishes only
+  when `conclusion == 'success'` and the CI run came from a push. Permissions
+  `contents: read`, `packages: write`. Builds both images with the plain `docker` CLI
+  (no extra third-party actions), lowercases the owner for GHCR, tags `<full sha>` and
+  `latest`, adds `org.opencontainers.image.source`/`revision` labels. A `deploy` job exists
+  with `if: false` and a comment that hosting comes later.
+- `README.md` — overview, CRDT explanation with the worked example (matches the
+  `worked example` unit test: `ACB`), ASCII architecture, Docker in 3 commands, dev mode,
+  tests, security model, CI/CD, known limitations, roadmap.
+
+**Gate**
+
+- Push `0b9c291` → CI `success`, then CD run 47650982393 `success`
+  (`Publish images to GHCR` success, `Deploy (disabled)` skipped).
+- `docker pull ghcr.io/yashasl/syncpad-{server,web}:0b9c2913…` and `:latest` → pulled
+  anonymously; server image label `revision=0b9c2913…`, `User=node`.
+- Fresh clone of `9f63d2a` into a temp dir → `cp .env.example .env` →
+  `docker compose -p syncpad-fresh up --build -d --wait` → postgres/server/web healthy →
+  `npm ci` → `npm run smoke` → 19/19 PASS, `SMOKE OK` → `down -v`, clone deleted.
+- Tag `v0.1.0` pushed after CI was green on the release commit.
+
+**Known limitations**: as listed in README.md. Hosting/deploy is intentionally disabled.
