@@ -1,0 +1,161 @@
+# SyncPad
+
+[![CI](https://github.com/yashasl/SyncPad/actions/workflows/ci.yml/badge.svg)](https://github.com/yashasl/SyncPad/actions/workflows/ci.yml)
+
+SyncPad is a real-time collaborative plain-text editor, like a minimal Google Docs. Everyone
+who opens the same link edits the same document live, and edits made offline merge when the
+connection comes back. Merging is done by a **CRDT written from scratch** (RGA), not a
+library: every replica converges to the same text no matter in which order edits arrive.
+
+- **TypeScript** monorepo: `packages/crdt` (pure CRDT), `apps/server` (Node, `ws`, `pg`,
+  no framework), `apps/web` (Vite + React, a plain `<textarea>`).
+- **Postgres** stores every operation; a document is rebuilt from its history, so it
+  survives refreshes and restarts.
+- **Hardened by default**: strict protocol validation, Origin checks, rate and size limits,
+  security headers, non-root read-only containers. Every control has a test
+  ([SECURITY.md](SECURITY.md)).
+
+## How the CRDT works
+
+Each character is a node with a unique id `{c: clientId, n: counter}` (a Lamport timestamp)
+and a pointer to the character it was typed after (its _parent_; the start of the
+document is `ROOT`). The document is a tree:
+
+- children of a node are sorted by id, **highest first** (compare `n`, then `c`);
+- the text is a **pre-order walk** of the tree, skipping deleted characters;
+- a delete only marks a character as a _tombstone_, so later inserts can still anchor to it.
+
+Because the tree's shape depends only on _which_ operations exist, not on the order they
+arrived in, applying the same set of operations anywhere gives the same text. Operations
+that arrive before their parent wait in a bounded pending buffer.
+
+**Worked example.** Alice (`a`) and Bob (`b`) both see `A` (id `a:1`). At the same time,
+Alice types `B` after it and Bob types `C` after it:
+
+```
+Alice: ins B, id a:2, parent a:1        Bob: ins C, id b:2, parent a:1
+
+           ROOT                 Both ids have n = 2, and "b" > "a",
+             |                  so b:2 sorts first among a:1's children.
+           A (a:1)
+          /       \             Pre-order walk:  A, C, B
+     C (b:2)    B (a:2)         Both replicas show "ACB".
+```
+
+The randomized test suite replays thousands of edits for 3 and 5 replicas with random
+delivery order, duplicates and late messages, and checks that all replicas end identical.
+
+## Architecture
+
+```
+  Browser (React textarea)                  docker compose
+  ┌──────────────────────┐   HTTP / WS   ┌─────────────────────────────┐
+  │ SyncClient           │──────────────▶│ web: nginx (unprivileged)   │ :8080
+  │  · RGA replica       │   same origin │  · static app, CSP headers  │
+  │  · outbox + lastSeq  │               │  · /ws, /api, /health proxy │
+  │  · caret restore     │               │  · limit_req / limit_conn   │
+  └──────────────────────┘               └──────────────┬──────────────┘
+                                                        │ frontend network
+                                         ┌──────────────▼──────────────┐
+                                         │ server: Node + ws + pg      │
+                                         │  · validate, bind clientId  │
+                                         │  · per-doc seq, broadcast   │
+                                         │  · rate / size / conn caps  │
+                                         └──────────────┬──────────────┘
+                                                        │ backend network (internal)
+                                         ┌──────────────▼──────────────┐
+                                         │ postgres:16 (not published) │
+                                         │  documents, operations      │
+                                         └─────────────────────────────┘
+```
+
+Protocol (JSON over WebSocket, `/ws?doc=<uuid>`): the client sends
+`{type:"hello", clientId, since}`, the server replies with the history after `since` in
+pages of up to 2 000 ops, then every accepted op is broadcast as `{type:"op", seq, op}` to
+everyone in the document, sender included. Sequence numbers are assigned per document
+under a row lock, so a client that reconnects with the last `seq` it saw misses nothing.
+
+## Run with Docker
+
+Requires Docker with Compose v2.
+
+```sh
+git clone https://github.com/yashasl/SyncPad.git && cd SyncPad
+cp .env.example .env
+docker compose up --build
+```
+
+Open http://localhost:8080. A new document link is created for you; open the same link in a
+second tab (or send it to someone) to edit together. Stop with `docker compose down`
+(add `-v` to delete the data).
+
+## Development
+
+Requires Node 26 (see `.nvmrc`) and Docker for Postgres.
+
+```sh
+npm ci
+
+# Postgres for development (local only)
+docker run -d --name syncpad-dev-pg -e POSTGRES_PASSWORD=devonly -p 127.0.0.1:5432:5432 postgres:16
+
+# Terminal 1: sync server on :8080 (tsx watch)
+DATABASE_URL=postgres://postgres:devonly@127.0.0.1:5432/postgres \
+ALLOWED_ORIGINS=http://localhost:5173 npm run dev -w @syncpad/server
+
+# Terminal 2: web app on :5173 (proxies /ws and /api to :8080)
+npm run dev -w @syncpad/web
+```
+
+Then open http://localhost:5173.
+
+## Tests
+
+| Command                                                | What it runs                                                                                                                                                                                                          |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm test`                                             | Unit tests: CRDT (incl. seeded convergence), server config/protocol/limits, web sync client (fake WebSocket)                                                                                                          |
+| `npm run test:integration`                             | Server against a real Postgres: sync, paging, reconnects, every adversarial case. Needs `TEST_DATABASE_URL` pointing at a role that can `CREATE DATABASE`, e.g. `postgres://postgres:devonly@127.0.0.1:5432/postgres` |
+| `npm run smoke`                                        | End-to-end checks through http://localhost:8080 against `docker compose up`                                                                                                                                           |
+| `npm run lint` / `npm run typecheck` / `npm run build` | ESLint + Prettier, strict TypeScript, ordered build (crdt → server → web)                                                                                                                                             |
+
+Extra convergence seeds: `CRDT_SEEDS=7,8,9 npm test -w @syncpad/crdt`.
+
+## Security model
+
+v0.1 follows "anyone with the link can edit": the random document UUID is the capability.
+Serve it over HTTPS in production. The threat model and the test behind every control are in
+[SECURITY.md](SECURITY.md); please report vulnerabilities privately as described there.
+
+## CI/CD
+
+- **CI** (`.github/workflows/ci.yml`, on pushes to `main` and pull requests): lint,
+  typecheck, unit tests, build and `npm audit`; integration tests against a Postgres 16
+  service; `docker compose up --build` + smoke test; CodeQL.
+- **CD** (`.github/workflows/cd.yml`): after CI succeeds on `main`, builds both images and
+  pushes them to GHCR as `ghcr.io/yashasl/syncpad-server` and `ghcr.io/yashasl/syncpad-web`
+  (tags: commit SHA and `latest`). The deploy job is disabled until hosting exists.
+- **Dependabot** keeps npm packages, base images and actions up to date.
+
+## Known limitations
+
+- Characters are single UTF-16 code units (this matches textarea indexing). An emoji is two
+  code units, so concurrent edits between its halves can garble it.
+- The textarea diff can't tell which of two identical neighbouring characters was typed;
+  the local text is right, but the merge position relative to concurrent edits may differ.
+- Every keystroke is an operation and tombstones are never removed, so document size grows
+  with history (capped at 200 000 ops per document by default). No snapshots yet.
+- Rate limits are in memory and per server process; a single server instance is assumed.
+- No accounts: anyone with a link can read and edit that document.
+- TLS is not terminated by the bundled stack; put it behind an HTTPS proxy in production.
+
+See [PROGRESS.md](PROGRESS.md) for the full build log, decisions and verification results.
+
+## Roadmap
+
+- v0.2: accounts and roles (owner / editor / viewer), per-document link access, share dialog.
+- Snapshots / history compaction.
+- Presence and remote cursors.
+- Email verification and password reset, OAuth / SSO.
+- Rich text.
+- Horizontal scaling (shared pub/sub, e.g. Redis) and hosting with continuous deployment.
+- Load testing.
