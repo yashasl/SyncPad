@@ -1,0 +1,189 @@
+import { randomUUID } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import type { Op } from '@syncpad/crdt';
+import { Pool } from 'pg';
+import { WebSocket } from 'ws';
+import { loadConfig, type Config } from './config.js';
+import { silentLogger } from './logger.js';
+import { createSyncServer } from './server.js';
+import { Store, type StoredOp } from './store.js';
+
+/** Test helpers: a real server on a random port and a small protocol client. */
+export const ORIGIN = 'http://localhost:5173';
+
+export interface TestServer {
+  base: string;
+  wsBase: string;
+  pool: Pool;
+  close(): Promise<void>;
+}
+
+export async function startTestServer(
+  databaseUrl: string,
+  overrides: Partial<Config> = {},
+): Promise<TestServer> {
+  const config: Config = {
+    ...loadConfig({ DATABASE_URL: databaseUrl, ALLOWED_ORIGINS: ORIGIN }),
+    ...overrides,
+  };
+  const pool = new Pool({ connectionString: databaseUrl, max: 10 });
+  const server = createSyncServer(config, new Store(pool, config.maxOpsPerDoc), silentLogger);
+  await new Promise<void>((resolve) => server.http.listen(0, '127.0.0.1', resolve));
+  const { port } = server.http.address() as AddressInfo;
+  let closed = false;
+  return {
+    base: `http://127.0.0.1:${port}`,
+    wsBase: `ws://127.0.0.1:${port}`,
+    pool,
+    async close() {
+      if (closed) return;
+      closed = true;
+      await server.close();
+      await pool.end();
+    },
+  };
+}
+
+export type ServerMsg =
+  | { type: 'history'; ops: StoredOp[]; done: boolean }
+  | { type: 'op'; seq: number; op: Op }
+  | { type: 'error'; code: string; message: string };
+
+export interface OpenOptions {
+  origin?: string;
+  headers?: Record<string, string>;
+  autoPong?: boolean;
+  clientId?: string;
+}
+
+export class TestClient {
+  readonly messages: ServerMsg[] = [];
+  readonly closed: Promise<{ code: number; reason: string }>;
+  private readonly waiters = new Set<() => void>();
+
+  private constructor(
+    readonly ws: WebSocket,
+    readonly clientId: string,
+  ) {
+    ws.on('message', (data: Buffer) => {
+      this.messages.push(JSON.parse(data.toString('utf8')) as ServerMsg);
+      this.notify();
+    });
+    this.closed = new Promise((resolve) => {
+      ws.on('close', (code: number, reason: Buffer) => {
+        resolve({ code, reason: reason.toString('utf8') });
+        this.notify();
+      });
+    });
+  }
+
+  /** Opens a socket (no hello). Rejects with the HTTP status if the upgrade is refused. */
+  static open(url: string, opts: OpenOptions = {}): Promise<TestClient> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(url, {
+        origin: opts.origin ?? ORIGIN,
+        ...(opts.headers ? { headers: opts.headers } : {}),
+        autoPong: opts.autoPong ?? true,
+      });
+      const client = new TestClient(ws, opts.clientId ?? randomUUID());
+      ws.once('open', () => resolve(client));
+      ws.once('unexpected-response', (_req, res) => {
+        reject(new Error(`HTTP ${res.statusCode}`));
+        ws.terminate();
+      });
+      ws.once('error', reject);
+    });
+  }
+
+  /** Opens, sends hello and waits for the complete history. */
+  static async join(
+    wsBase: string,
+    doc: string,
+    opts: OpenOptions & { since?: number } = {},
+  ): Promise<TestClient> {
+    const client = await TestClient.open(`${wsBase}/ws?doc=${doc}`, opts);
+    client.hello(opts.since ?? 0);
+    await client.waitFor((m) => m.type === 'history' && m.done);
+    return client;
+  }
+
+  hello(since = 0): void {
+    this.sendRaw(JSON.stringify({ type: 'hello', clientId: this.clientId, since }));
+  }
+
+  send(op: Op): void {
+    this.sendRaw(JSON.stringify({ type: 'op', op }));
+  }
+
+  sendRaw(data: string): void {
+    this.ws.send(data);
+  }
+
+  /** Every stored op seen on this connection (history pages and broadcasts), in order. */
+  seen(): StoredOp[] {
+    return this.messages.flatMap((m) =>
+      m.type === 'history' ? m.ops : m.type === 'op' ? [{ seq: m.seq, op: m.op }] : [],
+    );
+  }
+
+  waitFor(pred: (m: ServerMsg) => boolean, timeoutMs = 5000): Promise<ServerMsg> {
+    return this.waitUntil(() => this.messages.find(pred), timeoutMs, 'message');
+  }
+
+  waitForSeen(count: number, timeoutMs = 10_000): Promise<StoredOp[]> {
+    return this.waitUntil(
+      () => (this.seen().length >= count ? this.seen() : undefined),
+      timeoutMs,
+      `${count} ops`,
+    );
+  }
+
+  close(): Promise<{ code: number; reason: string }> {
+    this.ws.close();
+    return this.closed;
+  }
+
+  private notify(): void {
+    for (const w of [...this.waiters]) w();
+  }
+
+  private waitUntil<T>(check: () => T | undefined, timeoutMs: number, what: string): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const attempt = (): void => {
+        const value = check();
+        if (value === undefined) return;
+        this.waiters.delete(attempt);
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        this.waiters.delete(attempt);
+        reject(new Error(`timed out waiting for ${what}; got ${JSON.stringify(this.messages)}`));
+      }, timeoutMs);
+      this.waiters.add(attempt);
+      attempt();
+    });
+  }
+}
+
+/** Upgrade attempt that only reports the HTTP status (101 if it was accepted). */
+export async function upgradeStatus(url: string, opts: OpenOptions = {}): Promise<number> {
+  try {
+    const c = await TestClient.open(url, opts);
+    await c.close();
+    return 101;
+  } catch (err) {
+    const m = /HTTP (\d+)/.exec((err as Error).message);
+    if (m) return Number(m[1]);
+    throw err;
+  }
+}
+
+export const ins = (c: string, n: number, parent: { c: string; n: number }, ch: string): Op => ({
+  t: 'ins',
+  id: { c, n },
+  parent,
+  ch,
+});
+
+export const ROOT_ID = { c: '', n: 0 };

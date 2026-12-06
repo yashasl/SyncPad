@@ -1,14 +1,66 @@
 # Security Policy
 
-> Status: stub (P0). The full threat model and the list of tests that prove each control are
-> completed as the server (P4/P5) and Docker setup (P7) land.
-
 ## Access model in v0.1
 
 SyncPad v0.1 has no accounts. A document is identified by a random UUID v4 in the URL
-(`?doc=<uuid>`), and **anyone who holds the link can read and edit the document**, like a
+(`?doc=<uuid>`), and **anyone who holds the link can read and edit the document**, like an
 "anyone with the link can edit" share link. Treat a SyncPad link as a secret. Accounts and
 per-document roles are planned for v0.2.
+
+Production must be served over TLS (`https://` / `wss://`); otherwise the link and every
+edit travel in clear text. Local development over plain `http://localhost` is fine.
+
+## Threat model (v0.1)
+
+**An attacker who has the link can**: read the whole document and its history, insert and
+delete any text (including other people's), and keep doing so within the rate limits.
+
+**An attacker without the link cannot** (by design and by the tests below):
+
+- find documents: ids are 122-bit random UUIDs and are never written to server logs;
+- connect from another website using a victim's browser (Origin check on the upgrade);
+- forge another user's insert ids to silently suppress their edits (ids are bound to the
+  `clientId` sent in `hello`);
+- push malformed, oversized or out-of-range ops that crash the server or poison every
+  replica's pending buffer (strict validation, existence check, 16 KB frames,
+  `n <= 2^31 - 1`);
+- exhaust the server or database cheaply (per-IP/per-doc connection caps, per-socket op
+  rate limit, op cap per document, new documents per IP per hour, documents only created on
+  the first accepted op, `statement_timeout`);
+- inject SQL (every query is parameterized; the doc id must be a UUID).
+
+**Out of scope for v0.1**: authentication and authorization, protection against someone who
+legitimately has the link, end-to-end encryption, distributed denial of service, and
+multi-process rate limiting (limits are in memory, per server process).
+
+## Controls and the tests that prove them
+
+Server integration tests run against a real Postgres: `apps/server/src/server.int.test.ts`.
+
+| Control                                                     | Test                                                                                                                                                   |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Origin checked on upgrade, 403 otherwise                    | `refuses a bad or missing Origin with HTTP 403 before the upgrade`                                                                                     |
+| Forged insert ids rejected                                  | `rejects a forged insert id and still accepts the real owner later`                                                                                    |
+| `n` limits (0, 2^31, 2^53)                                  | `rejects n = 2^53`, `rejects n = 0`, `rejects n = MAX_N + 1`                                                                                           |
+| Orphan parent / delete target rejected                      | `rejects an insert whose parent was never stored`, `rejects a delete whose target was never stored`                                                    |
+| Strict shape (extra keys etc.)                              | `never stores an op from a rejected socket`; `protocol.test.ts` (26 malformed shapes)                                                                  |
+| 16 KB frame limit                                           | `closes the socket on an oversized frame and keeps serving`                                                                                            |
+| Non-UUID doc rejected                                       | `rejects doc="not-a-uuid"`, `""`, and an SQL-injection-shaped value                                                                                    |
+| Malformed JSON closes socket, server survives               | `closes the socket on malformed JSON and the server stays alive`                                                                                       |
+| Per-socket op rate limit                                    | `closes a socket that exceeds the op rate limit`                                                                                                       |
+| Max ops per document                                        | `rejects ops once a document reaches its op cap`                                                                                                       |
+| Max new documents per IP per hour                           | `limits new documents per IP per hour`                                                                                                                 |
+| Max connections per IP / per document                       | `limits connections per IP and ignores X-Forwarded-For unless TRUST_PROXY is set`, `limits connections per document (client IPs from a trusted proxy)` |
+| `X-Forwarded-For` only with `TRUST_PROXY`, right-most entry | same two tests + `uses the right-most X-Forwarded-For entry when TRUST_PROXY is set`                                                                   |
+| Documents created only on first accepted op                 | `hello on an unknown document returns empty history and creates no row`                                                                                |
+| hello required within 5 s                                   | `requires hello first and within the hello timeout`                                                                                                    |
+| Dead sockets dropped (heartbeat)                            | `terminates sockets that miss a heartbeat pong`                                                                                                        |
+| Config validated at startup                                 | `config.test.ts`                                                                                                                                       |
+| `/health` 503 when the DB does not answer                   | manual check in PROGRESS.md (P4)                                                                                                                       |
+
+Controls added with the Docker setup (nginx headers, `limit_req`/`limit_conn`, non-root
+containers, read-only filesystems, unpublished Postgres) are listed here with their smoke
+checks in P7; supply-chain checks (`npm audit`, CodeQL, Dependabot) in P8.
 
 ## Reporting a vulnerability
 
