@@ -4,5 +4,5 @@
     // The library itself must not depend on Node or browser APIs; only tests may use Node.
     "types": []
   },
-  "exclude": ["src/**/*.test.ts"]
+  "exclude": ["src/**/*.test.ts", "src/**/*.test-oracle.ts"]
 }

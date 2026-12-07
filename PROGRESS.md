@@ -617,3 +617,34 @@ browser dependency) were explained first; recorded as a deviation from section 4
   project (Google provider enabled, `localhost` in Authorized domains).
 - `frame-src https://*.firebaseapp.com` allows any Firebase auth domain to be framed by our
   page (the page itself only frames the configured one); a custom auth domain needs a CSP edit.
+
+## v0.4 (1/4) — Faster large documents (2026-12-07)
+
+**Problem**: every keystroke walked the whole CRDT tree several times (`text()`,
+`visibleIds()` inside `localInsert/Delete`, caret anchors, `visibleCountThrough`).
+
+**Change**: `packages/crdt/src/rga.ts` now stores the document order as a list of blocks
+(target 256 nodes, split at 512) with a cached visible count and text per block, plus
+`visibleIdAt(i)` and `visibleLength`. New nodes use the classic linear RGA rule (right after
+the parent, then past every following node with a higher id), which equals the tree's
+pre-order because `id.n > parent.n` is enforced. The public API and validation are unchanged;
+the web client uses `visibleIdAt` instead of building `visibleIds()` for caret anchors.
+`text()` joins block strings with `Array.join` (a `+=` rope was 2.5 ms vs 0.06 ms to flatten
+at 100k characters). This deviates from the spec's wording ("children sorted by id
+descending, pre-order walk") in representation only; the produced order is identical.
+
+**Proof**
+
+- The original tree implementation is kept verbatim as a test oracle
+  (`reference-rga.test-oracle.ts`, excluded from the build). `equivalence.test.ts` applies
+  shuffled concurrent op streams (4 writers, 1 500+ ops, 5 seeds) to both and requires equal
+  `apply` results, text, visible ids, `visibleIdAt` and `visibleCountThrough` for every id.
+- Mutation check: removing the skip rule → 15 of 17 equivalence/convergence tests fail.
+- `npm test` → crdt 44 (38 existing + 6 new), server 62, web 31; lint, typecheck, build → 0.
+
+**Benchmark** (`npm run bench`, 100 000-character document, same machine)
+
+| Per operation                                | Before  | After   |
+| -------------------------------------------- | ------- | ------- |
+| local keystroke (insert + text twice)        | 22.4 ms | 0.13 ms |
+| remote op (anchors + apply + restore + text) | 13.7 ms | 0.09 ms |
