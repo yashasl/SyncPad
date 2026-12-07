@@ -40,6 +40,18 @@ describe('api client', () => {
     await expect(createApi(fakeFetch(204, null).impl).logout()).resolves.toBeUndefined();
   });
 
+  it('lists documents and renames with a JSON PUT', async () => {
+    const list = fakeFetch(200, { documents: [] });
+    await createApi(list.impl).listDocs();
+    expect(list.calls[0]?.url).toBe('/api/docs');
+    expect(list.calls[0]?.init.method).toBe('GET');
+    const put = fakeFetch(200, { title: 'Plan' });
+    expect(await createApi(put.impl).setTitle('d 1', 'Plan')).toEqual({ title: 'Plan' });
+    expect(put.calls[0]?.url).toBe('/api/docs/d%201/title');
+    expect(put.calls[0]?.init.method).toBe('PUT');
+    expect(put.calls[0]?.init.body).toBe('{"title":"Plan"}');
+  });
+
   it('posts the Firebase ID token to the exchange endpoint', async () => {
     const f = fakeFetch(200, { user: { email: 'a@example.test', name: null } });
     await createApi(f.impl).signIn('header.payload.signature');

@@ -21,6 +21,24 @@ export interface Member extends User {
   role: Role;
 }
 
+/** What a socket may do in a document, plus its title (for the "access" frame). */
+export interface Access {
+  role: Role;
+  /** Owners and editors who are members may rename; link-only access may not. */
+  canRename: boolean;
+  title: string;
+}
+
+export interface DocumentSummary {
+  id: string;
+  title: string;
+  role: Role;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export const MAX_TITLE_LENGTH = 200;
+
 export interface IdentityClaims {
   issuer: string;
   subject: string;
@@ -125,6 +143,56 @@ export class Accounts {
     const r = rows[0];
     if (!r) return 'editor';
     return effectiveRole(r.member_role, r.link_access);
+  }
+
+  /** Role, rename permission and title in one query; null when there is no access. */
+  async accessFor(docId: string, sessionId: string | null): Promise<Access | null> {
+    const { rows } = await this.pool.query<{
+      link_access: LinkAccess;
+      title: string;
+      member_role: Role | null;
+    }>(
+      `SELECT d.link_access, d.title,
+              (SELECT m.role FROM document_members m JOIN sessions s ON s.user_id = m.user_id
+                WHERE m.doc_id = d.id AND s.id = $2 AND s.expires_at > now()) AS member_role
+         FROM documents d WHERE d.id = $1`,
+      [docId, sessionId],
+    );
+    const r = rows[0];
+    if (!r) return { role: 'editor', canRename: false, title: '' };
+    const role = effectiveRole(r.member_role, r.link_access);
+    if (!role) return null;
+    const canRename = r.member_role === 'owner' || r.member_role === 'editor';
+    return { role, canRename, title: r.title };
+  }
+
+  /** Documents the user is a member of, most recently edited first. */
+  async listDocuments(userId: string): Promise<DocumentSummary[]> {
+    const { rows } = await this.pool.query<{
+      id: string;
+      title: string;
+      role: Role;
+      updated_at: Date;
+      created_at: Date;
+    }>(
+      `SELECT d.id, d.title, m.role, d.updated_at, d.created_at
+         FROM document_members m JOIN documents d ON d.id = m.doc_id
+        WHERE m.user_id = $1
+        ORDER BY d.updated_at DESC, d.id
+        LIMIT 200`,
+      [userId],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      role: r.role,
+      updatedAt: r.updated_at.toISOString(),
+      createdAt: r.created_at.toISOString(),
+    }));
+  }
+
+  async setTitle(docId: string, title: string): Promise<void> {
+    await this.pool.query('UPDATE documents SET title = $2 WHERE id = $1', [docId, title]);
   }
 
   /** Creates a private document owned by `userId`. */

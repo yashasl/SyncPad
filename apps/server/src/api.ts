@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { Accounts, EmailInUseError, SESSION_TTL_MS, type Session } from './accounts.js';
+import {
+  Accounts,
+  EmailInUseError,
+  MAX_TITLE_LENGTH,
+  SESSION_TTL_MS,
+  type Session,
+} from './accounts.js';
 import { TokenError, type FirebaseTokenVerifier } from './firebase.js';
 import type { Config } from './config.js';
 import type { SlidingWindowCounter } from './limits.js';
@@ -44,6 +50,8 @@ export interface ApiDeps {
   reevaluate(docId: string): Promise<void>;
   /** Closes the sockets opened with a session (on logout). */
   closeSession(sessionId: string): void;
+  /** Tells every open socket of a document its new title. */
+  broadcastTitle(docId: string, title: string): void;
 }
 
 /** Small JSON API on plain node:http. Returns false if the path is not under /api/. */
@@ -203,6 +211,11 @@ export function createApi(deps: ApiDeps) {
       return send(res, 204, undefined, { 'Set-Cookie': cookie(SESSION_COOKIE, '', '/', 0) });
     }
 
+    if (pathname === '/api/docs' && method === 'GET') {
+      const s = await requireSession(req);
+      return send(res, 200, { documents: await accounts.listDocuments(s.user.id) });
+    }
+
     if (pathname === '/api/docs' && method === 'POST') {
       checkCsrf(req);
       exactKeys(await readJson(req), []);
@@ -215,7 +228,7 @@ export function createApi(deps: ApiDeps) {
       return send(res, 201, { id });
     }
 
-    const m = /^\/api\/docs\/([^/]+)\/(members|link-access)$/.exec(pathname);
+    const m = /^\/api\/docs\/([^/]+)\/(members|link-access|title)$/.exec(pathname);
     if (m) {
       const docId = (m[1] as string).toLowerCase();
       if (!isUuid(docId)) throw new HttpError(404, 'document not found');
@@ -245,6 +258,30 @@ export function createApi(deps: ApiDeps) {
         await accounts.setMember(docId, target.id, role);
         await deps.reevaluate(docId);
         return send(res, 200, await membersBody(docId));
+      }
+      if (m[2] === 'title' && method === 'PUT') {
+        checkCsrf(req);
+        const body = await readJson(req);
+        exactKeys(body, ['title']);
+        const s = await requireSession(req);
+        // Owners and editors (members) may rename; anyone else sees "not found" (no IDOR leak).
+        const role = await accounts.memberRole(docId, s.user.id);
+        if (role !== 'owner' && role !== 'editor') throw new HttpError(404, 'document not found');
+        const title = typeof body.title === 'string' ? body.title.trim() : null;
+        if (title === null) throw new HttpError(400, 'title must be a string');
+        if ([...title].length > MAX_TITLE_LENGTH) {
+          throw new HttpError(400, `title must be at most ${MAX_TITLE_LENGTH} characters`);
+        }
+        const isControl = (ch: string) => {
+          const c = ch.codePointAt(0) ?? 0;
+          return c < 0x20 || c === 0x7f;
+        };
+        if ([...title].some(isControl)) {
+          throw new HttpError(400, 'title must not contain control characters');
+        }
+        await accounts.setTitle(docId, title);
+        deps.broadcastTitle(docId, title);
+        return send(res, 200, { title });
       }
       if (m[2] === 'link-access' && method === 'PUT') {
         checkCsrf(req);

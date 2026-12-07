@@ -219,3 +219,75 @@ a.button {
 .actions {
   justify-content: flex-end;
 }
+
+.home {
+  color: inherit;
+  text-decoration: none;
+}
+
+.title {
+  flex: 1 1 12rem;
+  min-width: 8rem;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+}
+
+.title:not([readonly]):hover,
+.title:focus {
+  border-color: var(--border);
+  background: var(--panel);
+}
+
+.list-title {
+  margin: 8px 0 0;
+  font-size: 1.1rem;
+}
+
+.doc-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  list-style: none;
+}
+
+.doc-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+}
+
+.doc-list li + li {
+  border-top: 1px solid var(--border);
+}
+
+.doc-list a {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-list a.untitled {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.doc-list .role,
+.doc-list time {
+  color: var(--muted);
+  font-size: 0.85rem;
+}

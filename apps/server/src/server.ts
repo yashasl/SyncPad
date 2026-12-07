@@ -2,7 +2,7 @@ import { STATUS_CODES, createServer, type IncomingMessage, type Server } from 'n
 import type { Duplex } from 'node:stream';
 import type { Op } from '@syncpad/crdt';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import { canEdit, type Accounts, type Role } from './accounts.js';
+import { canEdit, type Access, type Accounts, type Role } from './accounts.js';
 import { SESSION_COOKIE, createApi, parseCookies } from './api.js';
 import { FirebaseTokenVerifier } from './firebase.js';
 import type { Config } from './config.js';
@@ -23,6 +23,7 @@ interface Conn {
   readonly sessionId: string | null;
   readonly userId: string | null;
   role: Role | null;
+  canRename: boolean;
   clientId: string | null;
   /** False until the full history has been sent; broadcasts are queued meanwhile. */
   ready: boolean;
@@ -87,6 +88,7 @@ export function createSyncServer(
     clientIp: (req) => clientIp(req),
     reevaluate: (docId) => reevaluate(docId),
     closeSession,
+    broadcastTitle,
   });
 
   const http = createServer((req, res) => {
@@ -234,6 +236,7 @@ export function createSyncServer(
       sessionId,
       userId,
       role: null,
+      canRename: false,
       clientId: null,
       ready: false,
       queued: [],
@@ -339,20 +342,25 @@ export function createSyncServer(
     }
   }
 
-  /** Checks access, tells the client its role, then sends history. */
+  /** Checks access, tells the client its role and the title, then sends history. */
   async function join(conn: Conn, docId: string, since: number): Promise<void> {
-    let role: Role | null;
+    let access: Access | null;
     try {
-      role = await accounts.roleFor(docId, conn.sessionId);
+      access = await accounts.accessFor(docId, conn.sessionId);
     } catch (err) {
       log.error('access check failed', errorFields(err));
       return fail(conn, 'SERVER_ERROR', 'could not check access', 1011);
     }
     if (conn.closing) return;
-    if (role === null) return fail(conn, 'FORBIDDEN', 'you do not have access to this document');
-    conn.role = role;
-    send(conn, { type: 'access', role });
+    if (access === null) return fail(conn, 'FORBIDDEN', 'you do not have access to this document');
+    conn.role = access.role;
+    conn.canRename = access.canRename;
+    send(conn, { type: 'access', ...access });
     await sendHistory(conn, docId, since);
+  }
+
+  function broadcastTitle(docId: string, title: string): void {
+    for (const c of rooms.get(docId)?.conns ?? []) send(c, { type: 'title', title });
   }
 
   /** Applies permission changes to open sockets: new role, or closed when access is gone. */
@@ -361,12 +369,15 @@ export function createSyncServer(
     if (!room) return;
     await Promise.all(
       [...room.conns].map(async (c) => {
-        const role = await accounts.roleFor(docId, c.sessionId);
+        const access = await accounts.accessFor(docId, c.sessionId);
         if (c.closing) return;
-        if (role === null) return fail(c, 'FORBIDDEN', 'your access to this document was removed');
-        if (role !== c.role) {
-          c.role = role;
-          send(c, { type: 'access', role });
+        if (access === null) {
+          return fail(c, 'FORBIDDEN', 'your access to this document was removed');
+        }
+        if (access.role !== c.role || access.canRename !== c.canRename) {
+          c.role = access.role;
+          c.canRename = access.canRename;
+          send(c, { type: 'access', ...access });
         }
       }),
     );
