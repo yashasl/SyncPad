@@ -1,12 +1,18 @@
 /**
- * RGA (Replicated Growable Array) for plain text, stored as a tree.
+ * RGA (Replicated Growable Array) for plain text.
  *
- * Every character is a node whose parent is the character it was typed after (or ROOT).
- * Siblings are ordered by id DESCENDING, and the document is the pre-order walk of the tree.
- * Because the tree shape and sibling order depend only on the set of ops (never on arrival
- * order), any two replicas that applied the same set of ops show the same text.
+ * Logically every character is a node whose parent is the character it was typed after (or
+ * ROOT); siblings are ordered by id DESCENDING and the document is the pre-order walk of that
+ * tree. Physically the walk order is stored as a list of blocks (each with a cached visible
+ * count and text), so an edit costs about O(sqrt(n)) instead of a walk over the whole
+ * document. A new node is placed with the classic linear RGA rule: right after its parent,
+ * then past every following node with a higher id. Because a child's counter is always greater
+ * than its parent's (enforced in validate), that rule produces exactly the tree's pre-order;
+ * `reference-rga.test-oracle.ts` keeps the tree implementation and the tests compare both.
  *
- * This module is pure TypeScript: no Node or browser APIs.
+ * Because the order depends only on the set of ops (never on arrival order), replicas that
+ * applied the same ops show the same text. This module is pure TypeScript: no Node or browser
+ * APIs.
  */
 
 export interface Id {
@@ -71,12 +77,22 @@ export function isRoot(id: Id): boolean {
 /** 'applied' changed the replica, 'duplicate' was already known, 'pending' was buffered. */
 export type ApplyResult = 'applied' | 'duplicate' | 'pending';
 
+/** Target size of a block; blocks split at twice this size. */
+const BLOCK_SIZE = 256;
+
+interface Block {
+  nodes: Node[];
+  /** Number of non-deleted nodes in this block. */
+  visible: number;
+  /** Cached visible text of this block (null = stale). */
+  text: string | null;
+}
+
 interface Node {
   readonly id: Id;
   readonly ch: string;
   deleted: boolean;
-  /** Sorted by id descending. */
-  readonly children: Node[];
+  block: Block;
 }
 
 function isCounter(n: unknown): n is number {
@@ -112,7 +128,7 @@ function validate(op: Op): void {
     checkCharId(op.parent, 'parent');
   }
   // An honest replica always has clock >= parent.n before it inserts, so a child's counter
-  // is strictly greater than its parent's.
+  // is strictly greater than its parent's. The linear insertion rule relies on this.
   if (op.id.n <= op.parent.n) {
     throw new CrdtError('INVALID_OP', 'id.n must be greater than parent.n');
   }
@@ -129,8 +145,10 @@ export interface RgaOptions {
 export class Rga {
   readonly clientId: string;
   private clockValue = 0;
-  private readonly root: Node = { id: ROOT, ch: '', deleted: true, children: [] };
-  private readonly nodes = new Map<string, Node>([[key(ROOT), this.root]]);
+  private readonly blocks: Block[] = [{ nodes: [], visible: 0, text: '' }];
+  private readonly nodes = new Map<string, Node>();
+  private visibleTotal = 0;
+  private textCache: string | null = '';
   /** Buffered ops grouped by the key of the node they are waiting for. */
   private readonly waiting = new Map<string, Op[]>();
   /** opKeys of every buffered op, so duplicates are not buffered twice. */
@@ -154,9 +172,14 @@ export class Rga {
     return this.pendingKeys.size;
   }
 
+  /** Number of visible characters (text().length). */
+  get visibleLength(): number {
+    return this.visibleTotal;
+  }
+
   /** True if a character with this id has been inserted (ROOT always exists). */
   has(id: Id): boolean {
-    return this.nodes.has(key(id));
+    return isRoot(id) || this.nodes.has(key(id));
   }
 
   /**
@@ -188,14 +211,13 @@ export class Rga {
 
   /** Inserts ch so that it becomes the visible character at `index`. */
   localInsert(index: number, ch: string): InsOp {
-    const ids = this.visibleIds();
-    if (!Number.isInteger(index) || index < 0 || index > ids.length) {
-      throw new RangeError(`insert index ${index} out of range 0..${ids.length}`);
+    if (!Number.isInteger(index) || index < 0 || index > this.visibleTotal) {
+      throw new RangeError(`insert index ${index} out of range 0..${this.visibleTotal}`);
     }
     if (this.clockValue >= MAX_N) {
       throw new CrdtError('N_OUT_OF_RANGE', 'Lamport clock exhausted');
     }
-    const parent = index === 0 ? ROOT : (ids[index - 1] as Id);
+    const parent = index === 0 ? ROOT : (this.visibleIdAt(index - 1) as Id);
     const op: InsOp = { t: 'ins', id: { c: this.clientId, n: this.clockValue + 1 }, parent, ch };
     this.apply(op);
     return op;
@@ -203,36 +225,60 @@ export class Rga {
 
   /** Deletes the visible character at `index`. */
   localDelete(index: number): DelOp {
-    const ids = this.visibleIds();
-    if (!Number.isInteger(index) || index < 0 || index >= ids.length) {
-      throw new RangeError(`delete index ${index} out of range 0..${ids.length - 1}`);
+    if (!Number.isInteger(index) || index < 0 || index >= this.visibleTotal) {
+      throw new RangeError(`delete index ${index} out of range 0..${this.visibleTotal - 1}`);
     }
-    const op: DelOp = { t: 'del', id: ids[index] as Id };
+    const op: DelOp = { t: 'del', id: this.visibleIdAt(index) as Id };
     this.apply(op);
     return op;
   }
 
+  /** The visible text. Cached per block, so repeated calls without edits are cheap. */
   text(): string {
-    const out: string[] = [];
-    this.walk((node) => {
-      if (!node.deleted) out.push(node.ch);
-      return true;
-    });
-    return out.join('');
+    if (this.textCache === null) {
+      // join() builds one flat string; repeated += would build a deep rope that V8 must
+      // flatten later (100k characters: 2.5 ms with += vs 0.06 ms with join, bench-crdt.mjs).
+      const parts: string[] = [];
+      for (const b of this.blocks) {
+        if (b.text === null) {
+          const chars: string[] = [];
+          for (const node of b.nodes) if (!node.deleted) chars.push(node.ch);
+          b.text = chars.join('');
+        }
+        parts.push(b.text);
+      }
+      this.textCache = parts.join('');
+    }
+    return this.textCache;
   }
 
   /** Ids of visible characters in document order; index i is the i-th character of text(). */
   visibleIds(): Id[] {
     const out: Id[] = [];
-    this.walk((node) => {
-      if (!node.deleted) out.push(node.id);
-      return true;
-    });
+    for (const b of this.blocks) for (const node of b.nodes) if (!node.deleted) out.push(node.id);
     return out;
   }
 
+  /** Id of the visible character at `index`, or undefined if out of range. */
+  visibleIdAt(index: number): Id | undefined {
+    if (!Number.isInteger(index) || index < 0 || index >= this.visibleTotal) return undefined;
+    let rest = index;
+    for (const b of this.blocks) {
+      if (rest >= b.visible) {
+        rest -= b.visible;
+        continue;
+      }
+      for (const node of b.nodes) {
+        if (node.deleted) continue;
+        if (rest === 0) return node.id;
+        rest--;
+      }
+    }
+    return undefined;
+  }
+
   /**
-   * Number of visible characters at or before `id` in walk order. Tombstones keep their
+   * Number of visible characters at or before `id` in document order. Tombstones keep their
    * position but are not counted. ROOT gives 0. Used to restore a caret placed after `id`.
    * @throws CrdtError('UNKNOWN_ID') if the id has not been inserted.
    */
@@ -241,10 +287,16 @@ export class Rga {
     const target = this.nodes.get(key(id));
     if (!target) throw new CrdtError('UNKNOWN_ID', `unknown id ${key(id)}`);
     let count = 0;
-    this.walk((node) => {
-      if (!node.deleted) count++;
-      return node !== target;
-    });
+    for (const b of this.blocks) {
+      if (b !== target.block) {
+        count += b.visible;
+        continue;
+      }
+      for (const node of b.nodes) {
+        if (!node.deleted) count++;
+        if (node === target) return count;
+      }
+    }
     return count;
   }
 
@@ -254,19 +306,19 @@ export class Rga {
       const target = this.nodes.get(key(op.id));
       if (!target) return 'pending';
       if (target.deleted) return 'duplicate';
-      target.deleted = true;
+      this.markDeleted(target);
       return 'applied';
     }
 
     const k = key(op.id);
     if (this.nodes.has(k)) return 'duplicate';
-    const parent = this.nodes.get(key(op.parent));
-    if (!parent) return 'pending';
-
-    const node: Node = { id: op.id, ch: op.ch, deleted: false, children: [] };
-    insertSorted(parent.children, node);
-    this.nodes.set(k, node);
-    if (op.id.n > this.clockValue) this.clockValue = op.id.n;
+    let parent: Node | null = null;
+    if (!isRoot(op.parent)) {
+      const found = this.nodes.get(key(op.parent));
+      if (!found) return 'pending';
+      parent = found;
+    }
+    this.insertNode(op, parent);
     this.drain(k);
     return 'applied';
   }
@@ -281,47 +333,74 @@ export class Rga {
       this.waiting.delete(dep);
       for (const op of ops) {
         this.pendingKeys.delete(opKey(op));
+        const target = this.nodes.get(dep) as Node;
         if (op.t === 'del') {
-          const target = this.nodes.get(dep) as Node;
-          target.deleted = true;
+          if (!target.deleted) this.markDeleted(target);
           continue;
         }
         const k = key(op.id);
         if (this.nodes.has(k)) continue;
-        const node: Node = { id: op.id, ch: op.ch, deleted: false, children: [] };
-        insertSorted((this.nodes.get(dep) as Node).children, node);
-        this.nodes.set(k, node);
-        if (op.id.n > this.clockValue) this.clockValue = op.id.n;
+        this.insertNode(op, target);
         ready.push(k);
       }
     }
   }
 
-  /** Iterative pre-order walk from ROOT (excluded). Stops when visit returns false. */
-  private walk(visit: (node: Node) => boolean): void {
-    const stack: Node[] = [];
-    pushChildren(stack, this.root);
-    while (stack.length > 0) {
-      const node = stack.pop() as Node;
-      if (!visit(node)) return;
-      pushChildren(stack, node);
+  private markDeleted(node: Node): void {
+    node.deleted = true;
+    node.block.visible--;
+    node.block.text = null;
+    this.visibleTotal--;
+    this.textCache = null;
+  }
+
+  /** Places a new node right after `parent` (null = ROOT), past every node with a higher id. */
+  private insertNode(op: InsOp, parent: Node | null): void {
+    let bi = 0;
+    let i = 0;
+    if (parent !== null) {
+      bi = this.blocks.indexOf(parent.block);
+      i = parent.block.nodes.indexOf(parent) + 1;
     }
-  }
-}
+    for (;;) {
+      const b = this.blocks[bi] as Block;
+      if (i >= b.nodes.length) {
+        if (bi + 1 < this.blocks.length) {
+          bi++;
+          i = 0;
+          continue;
+        }
+        break;
+      }
+      if (compare((b.nodes[i] as Node).id, op.id) > 0) {
+        i++;
+        continue;
+      }
+      break;
+    }
 
-/** Pushes children so the highest id is popped first. */
-function pushChildren(stack: Node[], node: Node): void {
-  for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i] as Node);
-}
-
-/** Inserts into a list kept in descending id order (binary search). */
-function insertSorted(children: Node[], node: Node): void {
-  let lo = 0;
-  let hi = children.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (compare((children[mid] as Node).id, node.id) > 0) lo = mid + 1;
-    else hi = mid;
+    const block = this.blocks[bi] as Block;
+    const node: Node = { id: op.id, ch: op.ch, deleted: false, block };
+    block.nodes.splice(i, 0, node);
+    block.visible++;
+    block.text = null;
+    this.nodes.set(key(op.id), node);
+    this.visibleTotal++;
+    this.textCache = null;
+    if (op.id.n > this.clockValue) this.clockValue = op.id.n;
+    if (block.nodes.length > 2 * BLOCK_SIZE) this.split(bi);
   }
-  children.splice(lo, 0, node);
+
+  private split(bi: number): void {
+    const block = this.blocks[bi] as Block;
+    const moved = block.nodes.splice(BLOCK_SIZE);
+    const next: Block = { nodes: moved, visible: 0, text: null };
+    for (const node of moved) {
+      node.block = next;
+      if (!node.deleted) next.visible++;
+    }
+    block.visible -= next.visible;
+    block.text = null;
+    this.blocks.splice(bi + 1, 0, next);
+  }
 }

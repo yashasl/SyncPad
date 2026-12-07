@@ -264,8 +264,8 @@ export class SyncClient {
   /** Applies remote ops while keeping the caret and selection on the same characters. */
   private applyRemote(ops: Op[], selection: Selection): void {
     this.confirm(ops);
-    const ids = this.rga.visibleIds();
-    const anchor = (index: number): Id => (index <= 0 ? ROOT : (ids[index - 1] ?? ROOT));
+    const anchor = (index: number): Id =>
+      index <= 0 ? ROOT : (this.rga.visibleIdAt(index - 1) ?? ROOT);
     const startAnchor = anchor(selection.start);
     const endAnchor = anchor(selection.end);
     for (const op of ops) this.rga.apply(op);
