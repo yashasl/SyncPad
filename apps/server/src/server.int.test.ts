@@ -233,6 +233,23 @@ describe('sync', () => {
     expect(await count(s, 'SELECT count(*)::int AS n FROM documents WHERE id = $1', [doc])).toBe(0);
   });
 
+  it('stores an emoji as one character and rejects a lone surrogate', async () => {
+    const s = await server();
+    const doc = randomUUID();
+    const a = await join(s, doc);
+    const b = await join(s, doc);
+    a.send(ins(a.clientId, 1, ROOT_ID, '😀'));
+    const [stored] = await b.waitForSeen(1);
+    expect(stored?.op).toEqual(ins(a.clientId, 1, ROOT_ID, '😀'));
+    const { rows } = await s.pool.query<{ ch: string }>(
+      `SELECT op->>'ch' AS ch FROM operations WHERE doc_id = $1`,
+      [doc],
+    );
+    expect(rows).toEqual([{ ch: '😀' }]);
+    b.send(ins(b.clientId, 2, ROOT_ID, '\ud83d'));
+    await expectPolicyClose(b, 'BAD_MESSAGE');
+  });
+
   it('lets any client delete any character', async () => {
     const s = await server();
     const doc = randomUUID();

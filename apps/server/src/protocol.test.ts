@@ -31,8 +31,19 @@ describe('parseClientMessage', () => {
     });
   });
 
-  it('accepts a lone surrogate (documented: emoji arrive as two code units)', () => {
-    expect(codeOf(op({ ...ins, ch: '\ud83d' }))).toBe('accepted');
+  it('accepts one emoji (a surrogate pair) as a single character', () => {
+    expect(codeOf(op({ ...ins, ch: '😀' }))).toBe('accepted');
+    expect(codeOf(op({ ...ins, ch: 'é' }))).toBe('accepted');
+  });
+
+  it.each([
+    ['a lone high surrogate', '\ud83d'],
+    ['a lone low surrogate', '\ude00'],
+    ['a reversed pair', '\ude00\ud83d'],
+    ['two characters', 'ab'],
+    ['two emoji', '😀😀'],
+  ])('rejects %s as ch (since v0.4)', (_name, ch) => {
+    expect(codeOf(op({ ...ins, ch }))).toBe('BAD_MESSAGE');
   });
 
   it('rejects malformed JSON', () => {

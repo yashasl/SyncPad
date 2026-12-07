@@ -1,4 +1,4 @@
-import { MAX_N, type Id, type Op } from '@syncpad/crdt';
+import { MAX_N, isCharacter, type Id, type Op } from '@syncpad/crdt';
 
 export type ClientMessage =
   { type: 'hello'; clientId: string; since: number } | { type: 'op'; op: Op };
@@ -68,10 +68,12 @@ function parentId(v: unknown): Id {
   return charId(o, 'op.parent');
 }
 
+const isSurrogate = (u: number) => u >= 0xd800 && u <= 0xdfff;
+
 /**
- * Validates an op's exact shape. A lone surrogate is accepted on purpose: characters are
- * single UTF-16 code units, so an emoji typed into the textarea arrives as two inserts, one
- * per surrogate half (see the known limitation in README/PROGRESS).
+ * Validates an op's exact shape. `ch` must be exactly one Unicode code point: one UTF-16 code
+ * unit that is not a surrogate, or a complete surrogate pair (e.g. an emoji). Lone surrogates
+ * are rejected (since v0.4); the CRDT still reads them in documents written before that.
  */
 export function parseOp(v: unknown): Op {
   if (typeof v === 'object' && v !== null && (v as Obj).t === 'del') {
@@ -83,8 +85,8 @@ export function parseOp(v: unknown): Op {
   const id = charId(o.id, 'op.id');
   const parent = parentId(o.parent);
   if (id.n <= parent.n) bad('op.id.n must be greater than op.parent.n');
-  if (typeof o.ch !== 'string' || o.ch.length !== 1) {
-    bad('op.ch must be exactly one UTF-16 code unit');
+  if (!isCharacter(o.ch) || (o.ch.length === 1 && isSurrogate(o.ch.charCodeAt(0)))) {
+    bad('op.ch must be exactly one character (a code point, not a lone surrogate)');
   }
   return { t: 'ins', id, parent, ch: o.ch };
 }

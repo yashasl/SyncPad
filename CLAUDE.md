@@ -17,6 +17,12 @@ Local notes:
   Google's X.509 certificates. CSP is widened only for Firebase (see SECURITY.md). Tests use
   `scripts/fake-firebase.mjs`; real Google sign-in is verified manually. This overrides
   "OAuth/SSO" in section 7 and `connect-src 'self'` in 4.5 for this feature only.
+- v0.4 decision (user, 2026-12-07): a character is one Unicode **code point** (1 UTF-16 unit or
+  a valid surrogate pair), replacing "single UTF-16 code units"; offsets stay in UTF-16 units
+  to match the textarea. The server rejects lone surrogates in new ops; the CRDT still reads
+  pre-v0.4 single-unit surrogate ops. The diff is caret-aware and never splits a pair.
+- v0.4: `packages/crdt/src/rga.ts` stores the walk order as a block list (same order as the
+  tree; `reference-rga.test-oracle.ts` keeps the tree version as a test oracle).
 - TypeScript is pinned to 6.0.x because typescript-eslint 8.x supports `typescript <6.1.0`
   (see PROGRESS.md, P0).
 
