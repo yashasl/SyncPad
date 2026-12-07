@@ -631,3 +631,18 @@ describe('my documents and titles', () => {
     expect((await put({ title: 'ok' }, { 'Content-Type': 'text/plain' })).status).toBe(415);
   });
 });
+
+describe('presence names', () => {
+  it('shows the account name to collaborators and Anonymous for link users', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, 'alice.liddell@example.test');
+    const doc = await newDoc(alice);
+    await alice.json(`/api/docs/${doc}/link-access`, 'PUT', { linkAccess: 'view' });
+    await alice.join(st, doc);
+    const anon = await joinWith(st, doc);
+    const snapshot = anon.messages.find((m) => m.type === 'peers') as {
+      peers: { name: string }[];
+    };
+    expect(snapshot.peers.map((p) => p.name)).toEqual(['alice.liddell']);
+  });
+});

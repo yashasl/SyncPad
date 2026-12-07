@@ -9,6 +9,10 @@ library: every replica converges to the same text no matter in which order edits
 
 - **TypeScript** monorepo: `packages/crdt` (pure CRDT), `apps/server` (Node, `ws`, `pg`,
   no framework), `apps/web` (Vite + React, a plain `<textarea>`).
+- **Collaboration UX**: live cursors and selections with names, who-is-here chips, a "My
+  documents" page and editable titles for signed-in users.
+- **Fast on big documents**: the CRDT keeps its order in cached blocks, so a keystroke on a
+  100 000-character document costs about 0.2 ms (`npm run bench`; it was about 22 ms).
 - **Postgres** stores every operation; a document is rebuilt from its history, so it
   survives refreshes and restarts.
 - **Hardened by default**: strict protocol validation, Origin checks, rate and size limits,
@@ -177,6 +181,8 @@ edit". Serve it over HTTPS in production.
 - Every keystroke is an operation and tombstones are never removed, so document size grows
   with history (capped at 200 000 ops per document by default). No snapshots yet.
 - Rate limits are in memory and per server process; a single server instance is assumed.
+- Collaborator cursors are drawn by an overlay that mirrors the textarea's layout; unusual
+  fonts or browser zoom levels can offset them slightly.
 - Anonymous documents can be read and edited by anyone with the link.
 - People must sign in once before they can be invited by email.
 - Sign-in requires Google via Firebase; the strict CSP is widened only for Firebase
@@ -188,7 +194,6 @@ See [PROGRESS.md](PROGRESS.md) for the full build log, decisions and verificatio
 ## Roadmap
 
 - Snapshots / history compaction.
-- Presence and remote cursors.
 - More identity providers through Firebase (GitHub, Microsoft) and enterprise SSO.
 - Ownership transfer and pending invites for people who have not signed in yet.
 - Rich text.

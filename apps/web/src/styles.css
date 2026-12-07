@@ -110,11 +110,6 @@ button {
   border-radius: 8px;
   background: var(--panel);
   color: var(--fg);
-  font:
-    15px/1.6 ui-monospace,
-    'Cascadia Code',
-    Menlo,
-    monospace;
   resize: vertical;
 }
 
@@ -290,4 +285,96 @@ a.button {
 .doc-list time {
   color: var(--muted);
   font-size: 0.85rem;
+}
+
+/* Shared by the textarea and the cursor overlay: identical text layout. */
+.editor-text {
+  padding: 16px;
+  border: 1px solid var(--border);
+  font:
+    15px/1.6 ui-monospace,
+    'Cascadia Code',
+    Menlo,
+    monospace;
+  letter-spacing: normal;
+  tab-size: 8;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.editor-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+}
+
+.editor-wrap .editor {
+  overflow-y: auto;
+}
+
+.cursor-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+  border-color: transparent;
+  color: transparent;
+  pointer-events: none;
+}
+
+.peer-caret {
+  position: relative;
+  display: inline-block;
+  width: 0;
+  height: 1.6em;
+  vertical-align: text-bottom;
+}
+
+.peer-caret::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: 2px;
+  background: var(--peer);
+}
+
+.peer-label {
+  position: absolute;
+  top: -1.15em;
+  left: -1px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--peer);
+  color: #fff;
+  font:
+    11px/1.4 system-ui,
+    sans-serif;
+  white-space: nowrap;
+}
+
+.presence {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.presence.muted {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.chip {
+  max-width: 12ch;
+  overflow: hidden;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--peer);
+  color: #fff;
+  font-size: 0.8rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

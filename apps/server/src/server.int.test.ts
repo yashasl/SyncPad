@@ -229,6 +229,7 @@ describe('sync', () => {
     expect(c.messages).toEqual([
       { type: 'access', role: 'editor', canRename: false, title: '' },
       { type: 'history', ops: [], done: true },
+      { type: 'peers', peers: [] },
     ]);
     expect(await count(s, 'SELECT count(*)::int AS n FROM documents WHERE id = $1', [doc])).toBe(0);
   });
@@ -438,5 +439,104 @@ describe('security (adversarial)', () => {
     expect(
       await count(s, 'SELECT count(*)::int AS n FROM operations WHERE doc_id = $1', [doc]),
     ).toBe(0);
+  });
+});
+
+describe('presence and cursors', () => {
+  const peerMsgs = (c: TestClient) =>
+    c.messages.filter((m) => m.type === 'peer' || m.type === 'peers' || m.type === 'leave');
+
+  it('announces joins, relays cursors to others only, and announces leaves', async () => {
+    const s = await server();
+    const doc = randomUUID();
+    const a = await join(s, doc);
+    expect(a.messages.find((m) => m.type === 'peers')).toEqual({ type: 'peers', peers: [] });
+
+    const b = await join(s, doc);
+    // B gets a snapshot with A; A is told that B joined.
+    expect(b.messages.find((m) => m.type === 'peers')).toEqual({
+      type: 'peers',
+      peers: [{ clientId: a.clientId, name: 'Anonymous', start: null, end: null }],
+    });
+    await a.waitFor((m) => m.type === 'peer' && m.clientId === b.clientId);
+
+    const [x] = chain(a.clientId, 'x') as [Op];
+    a.send(x);
+    await b.waitForSeen(1);
+    a.cursor(x.id, x.id);
+    const moved = await b.waitFor((m) => m.type === 'peer' && m.start !== null);
+    expect(moved).toEqual({
+      type: 'peer',
+      clientId: a.clientId,
+      name: 'Anonymous',
+      start: x.id,
+      end: x.id,
+    });
+    // A late joiner sees A's last cursor in its snapshot.
+    const c = await join(s, doc);
+    const snapshot = c.messages.find((m) => m.type === 'peers') as { peers: unknown[] };
+    expect(snapshot.peers).toContainEqual({
+      clientId: a.clientId,
+      name: 'Anonymous',
+      start: x.id,
+      end: x.id,
+    });
+    // The sender never gets its own cursor back.
+    expect(peerMsgs(a).some((m) => m.type === 'peer' && m.clientId === a.clientId)).toBe(false);
+
+    await a.close();
+    await b.waitFor((m) => m.type === 'leave' && m.clientId === a.clientId);
+    await c.waitFor((m) => m.type === 'leave' && m.clientId === a.clientId);
+  });
+
+  it('does not announce a leave while a reconnected copy of the client is present', async () => {
+    const s = await server();
+    const doc = randomUUID();
+    const watcher = await join(s, doc);
+    const clientId = randomUUID();
+    const oldSocket = await join(s, doc, { clientId });
+    const newSocket = await join(s, doc, { clientId });
+    expect(newSocket.messages.some((m) => m.type === 'peers')).toBe(true);
+    oldSocket.ws.terminate();
+    await oldSocket.closed;
+    await new Promise((r) => setTimeout(r, 150));
+    expect(watcher.messages.some((m) => m.type === 'leave')).toBe(false);
+    await newSocket.close();
+    await watcher.waitFor((m) => m.type === 'leave' && m.clientId === clientId);
+  });
+
+  it('validates cursor messages strictly and requires hello first', async () => {
+    const s = await server();
+    const doc = randomUUID();
+    const early = await open(`${s.wsBase}/ws?doc=${doc}`);
+    early.sendRaw(JSON.stringify({ type: 'cursor', start: ROOT_ID, end: ROOT_ID }));
+    await expectPolicyClose(early, 'HELLO_REQUIRED');
+    for (const bad of [
+      { type: 'cursor', start: ROOT_ID },
+      { type: 'cursor', start: ROOT_ID, end: ROOT_ID, name: 'Mallory' },
+      { type: 'cursor', start: { c: 'x', n: 0 }, end: ROOT_ID },
+      { type: 'cursor', start: { c: 'x', n: MAX_N + 1 }, end: ROOT_ID },
+      { type: 'cursor', start: 'here', end: ROOT_ID },
+    ]) {
+      const c = await join(s, doc);
+      c.sendRaw(JSON.stringify(bad));
+      await expectPolicyClose(c, 'BAD_MESSAGE');
+    }
+  });
+
+  it('drops excess cursor updates without closing the socket', async () => {
+    const s = await server();
+    const doc = randomUUID();
+    const a = await join(s, doc);
+    const b = await join(s, doc);
+    for (let i = 0; i < 200; i++) a.cursor(ROOT_ID, ROOT_ID);
+    // Edits still work afterwards, so the socket was not closed.
+    const [x] = chain(a.clientId, 'x') as [Op];
+    a.send(x);
+    await b.waitForSeen(1);
+    const relayed = b.messages.filter((m) => m.type === 'peer' && m.clientId === a.clientId);
+    expect(relayed.length).toBeLessThanOrEqual(45); // burst 40 (+ the join announcement + refill)
+    expect(relayed.length).toBeGreaterThanOrEqual(40);
+    expect(a.ws.readyState).toBe(a.ws.OPEN);
   });
 });

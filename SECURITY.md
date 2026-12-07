@@ -118,6 +118,30 @@ with `JWSSignatureVerificationFailed`).
 | Session tokens, ID tokens, emails and document ids never logged                                                                                                                  | `never logs session tokens, ID tokens, emails or document ids`                                                                                                              |
 | Production dependencies free of high-severity advisories                                                                                                                         | CI `npm audit --omit=dev --audit-level=high`                                                                                                                                |
 
+### Titles, document list and presence (v0.4)
+
+- Titles: only owner/editor **members** may rename (link-only editors, viewers and strangers
+  get 404); trimmed, at most 200 code points, no control characters, CSRF-checked. Rendered
+  only as text. `GET /api/docs` lists only the caller's own memberships.
+- Presence is ephemeral and never stored. Cursor messages are validated as strictly as ops
+  (exact keys, ROOT or valid ids), require `hello` first, and are rate-limited per socket
+  (20/s, burst 40); extra updates are dropped instead of closing the socket. A client never
+  receives its own cursor back.
+- Privacy: everyone who can open a document (including anonymous viewers when link access
+  is on) sees the display names of the people in it: the Google account name, or the part of
+  the email before `@` if there is no name. Anonymous users are shown as "Anonymous".
+- Characters: new ops must be exactly one code point; lone surrogates are rejected.
+
+| Control                                                               | Test                                                                                                                |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Rename only by owner/editor members; IDOR                             | `refuses rename to viewers, link-only users and strangers (IDOR)`                                                   |
+| Title validation and CSRF                                             | `validates titles and requires CSRF protection`                                                                     |
+| Document list shows only my memberships, 401 when signed out          | `lists only my documents with my role…`                                                                             |
+| Cursor validation and hello-first                                     | `validates cursor messages strictly and requires hello first`                                                       |
+| Cursor flood is dropped, socket stays usable                          | `drops excess cursor updates without closing the socket`                                                            |
+| No self-echo; leave not announced while a reconnected copy is present | `announces joins, relays cursors to others only…`, `does not announce a leave while…`                               |
+| Lone surrogates rejected                                              | `rejects a lone high surrogate as ch` (and 4 more), `stores an emoji as one character and rejects a lone surrogate` |
+
 ### Docker / nginx layer
 
 Checked by `scripts/smoke.mjs` (`npm run smoke`) against `docker compose up`, and by the
