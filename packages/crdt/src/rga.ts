@@ -82,7 +82,7 @@ const BLOCK_SIZE = 256;
 
 interface Block {
   nodes: Node[];
-  /** Number of non-deleted nodes in this block. */
+  /** UTF-16 length of the visible text in this block. */
   visible: number;
   /** Cached visible text of this block (null = stale). */
   text: string | null;
@@ -93,6 +93,20 @@ interface Node {
   readonly ch: string;
   deleted: boolean;
   block: Block;
+}
+
+const isHigh = (u: number) => u >= 0xd800 && u <= 0xdbff;
+const isLow = (u: number) => u >= 0xdc00 && u <= 0xdfff;
+
+/**
+ * A character is one Unicode code point: a single UTF-16 code unit, or a high + low surrogate
+ * pair (most emoji). A lone surrogate is still accepted here because documents written before
+ * v0.4 stored emoji as two single-unit ops; the server rejects lone surrogates in new ops.
+ */
+export function isCharacter(ch: unknown): ch is string {
+  if (typeof ch !== 'string') return false;
+  if (ch.length === 1) return true;
+  return ch.length === 2 && isHigh(ch.charCodeAt(0)) && isLow(ch.charCodeAt(1));
 }
 
 function isCounter(n: unknown): n is number {
@@ -132,8 +146,8 @@ function validate(op: Op): void {
   if (op.id.n <= op.parent.n) {
     throw new CrdtError('INVALID_OP', 'id.n must be greater than parent.n');
   }
-  if (typeof op.ch !== 'string' || op.ch.length !== 1) {
-    throw new CrdtError('INVALID_OP', 'ch must be exactly one UTF-16 code unit');
+  if (!isCharacter(op.ch)) {
+    throw new CrdtError('INVALID_OP', 'ch must be exactly one character (code point)');
   }
 }
 
@@ -172,7 +186,7 @@ export class Rga {
     return this.pendingKeys.size;
   }
 
-  /** Number of visible characters (text().length). */
+  /** Length of the visible text in UTF-16 code units (text().length). */
   get visibleLength(): number {
     return this.visibleTotal;
   }
@@ -209,26 +223,32 @@ export class Rga {
     return 'pending';
   }
 
-  /** Inserts ch so that it becomes the visible character at `index`. */
+  /** Inserts ch (one code point) at UTF-16 offset `index`, which must be a character boundary. */
   localInsert(index: number, ch: string): InsOp {
     if (!Number.isInteger(index) || index < 0 || index > this.visibleTotal) {
       throw new RangeError(`insert index ${index} out of range 0..${this.visibleTotal}`);
     }
+    const before = index === 0 ? undefined : this.locate(index - 1);
+    if (before && before.start + before.node.ch.length !== index) {
+      throw new RangeError(`insert index ${index} is inside a character`);
+    }
     if (this.clockValue >= MAX_N) {
       throw new CrdtError('N_OUT_OF_RANGE', 'Lamport clock exhausted');
     }
-    const parent = index === 0 ? ROOT : (this.visibleIdAt(index - 1) as Id);
+    const parent = before ? before.node.id : ROOT;
     const op: InsOp = { t: 'ins', id: { c: this.clientId, n: this.clockValue + 1 }, parent, ch };
     this.apply(op);
     return op;
   }
 
-  /** Deletes the visible character at `index`. */
+  /** Deletes the visible character starting at UTF-16 offset `index`. */
   localDelete(index: number): DelOp {
-    if (!Number.isInteger(index) || index < 0 || index >= this.visibleTotal) {
+    const hit = this.locate(index);
+    if (!hit) {
       throw new RangeError(`delete index ${index} out of range 0..${this.visibleTotal - 1}`);
     }
-    const op: DelOp = { t: 'del', id: this.visibleIdAt(index) as Id };
+    if (hit.start !== index) throw new RangeError(`delete index ${index} is inside a character`);
+    const op: DelOp = { t: 'del', id: hit.node.id };
     this.apply(op);
     return op;
   }
@@ -259,27 +279,38 @@ export class Rga {
     return out;
   }
 
-  /** Id of the visible character at `index`, or undefined if out of range. */
-  visibleIdAt(index: number): Id | undefined {
+  /** The visible node covering UTF-16 offset `index` and the offset where it starts. */
+  private locate(index: number): { node: Node; start: number } | undefined {
     if (!Number.isInteger(index) || index < 0 || index >= this.visibleTotal) return undefined;
-    let rest = index;
+    let start = 0;
     for (const b of this.blocks) {
-      if (rest >= b.visible) {
-        rest -= b.visible;
+      if (index >= start + b.visible) {
+        start += b.visible;
         continue;
       }
       for (const node of b.nodes) {
         if (node.deleted) continue;
-        if (rest === 0) return node.id;
-        rest--;
+        if (index < start + node.ch.length) return { node, start };
+        start += node.ch.length;
       }
     }
     return undefined;
   }
 
+  /** Id of the visible character covering UTF-16 offset `index`, or undefined. */
+  visibleIdAt(index: number): Id | undefined {
+    return this.locate(index)?.node.id;
+  }
+
+  /** The visible character (one code point) starting at UTF-16 offset `index`, or undefined. */
+  visibleCharAt(index: number): string | undefined {
+    const hit = this.locate(index);
+    return hit && hit.start === index ? hit.node.ch : undefined;
+  }
+
   /**
-   * Number of visible characters at or before `id` in document order. Tombstones keep their
-   * position but are not counted. ROOT gives 0. Used to restore a caret placed after `id`.
+   * UTF-16 length of the visible text up to and including `id` in document order (the caret
+   * offset just after it). Tombstones keep their position but add nothing. ROOT gives 0.
    * @throws CrdtError('UNKNOWN_ID') if the id has not been inserted.
    */
   visibleCountThrough(id: Id): number {
@@ -293,7 +324,7 @@ export class Rga {
         continue;
       }
       for (const node of b.nodes) {
-        if (!node.deleted) count++;
+        if (!node.deleted) count += node.ch.length;
         if (node === target) return count;
       }
     }
@@ -348,9 +379,9 @@ export class Rga {
 
   private markDeleted(node: Node): void {
     node.deleted = true;
-    node.block.visible--;
+    node.block.visible -= node.ch.length;
     node.block.text = null;
-    this.visibleTotal--;
+    this.visibleTotal -= node.ch.length;
     this.textCache = null;
   }
 
@@ -382,10 +413,10 @@ export class Rga {
     const block = this.blocks[bi] as Block;
     const node: Node = { id: op.id, ch: op.ch, deleted: false, block };
     block.nodes.splice(i, 0, node);
-    block.visible++;
+    block.visible += op.ch.length;
     block.text = null;
     this.nodes.set(key(op.id), node);
-    this.visibleTotal++;
+    this.visibleTotal += op.ch.length;
     this.textCache = null;
     if (op.id.n > this.clockValue) this.clockValue = op.id.n;
     if (block.nodes.length > 2 * BLOCK_SIZE) this.split(bi);
@@ -397,7 +428,7 @@ export class Rga {
     const next: Block = { nodes: moved, visible: 0, text: null };
     for (const node of moved) {
       node.block = next;
-      if (!node.deleted) next.visible++;
+      if (!node.deleted) next.visible += node.ch.length;
     }
     block.visible -= next.visible;
     block.text = null;

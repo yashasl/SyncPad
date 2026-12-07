@@ -340,3 +340,42 @@ describe('access roles', () => {
     expect(timers).toHaveLength(1);
   });
 });
+
+describe('caret-aware, emoji-safe diff', () => {
+  it('attributes a repeated letter to where the user typed', () => {
+    // "hel|lo" + "l": without the caret the first match puts it after the second "l".
+    expect(diffText('hello', 'helllo')).toEqual({ index: 4, deleteCount: 0, insert: 'l' });
+    expect(diffText('hello', 'helllo', 4)).toEqual({ index: 3, deleteCount: 0, insert: 'l' });
+    // Backspace after "hel" in "hello": removes the first "l".
+    expect(diffText('hello', 'helo', 2)).toEqual({ index: 2, deleteCount: 1, insert: '' });
+  });
+
+  it('never splits an emoji', () => {
+    // 😀 and 😃 share their first (high) surrogate.
+    expect(diffText('😀', '😃')).toEqual({ index: 0, deleteCount: 2, insert: '😃' });
+    expect(diffText('a😀b', 'a😃b', 3)).toEqual({ index: 1, deleteCount: 2, insert: '😃' });
+    expect(diffText('a😀b', 'ab', 1)).toEqual({ index: 1, deleteCount: 2, insert: '' });
+    expect(diffText('ab', 'a😀b', 3)).toEqual({ index: 1, deleteCount: 0, insert: '😀' });
+  });
+
+  it('sends one op per emoji and anchors typed letters at the caret', () => {
+    last().open();
+    client.localChange('hello', { start: 5, end: 5 });
+    const typed = opsSent(last());
+    client.localChange('helllo', { start: 4, end: 4 }); // typed "l" after "hel"
+    const l = opsSent(last()).at(-1) as Op;
+    expect(l.t === 'ins' && l.parent).toEqual(typed[2]?.id); // parent is the first "l"
+    const before = opsSent(last()).length;
+    client.localChange('helllo😀', { start: 8, end: 8 });
+    const emoji = opsSent(last()).slice(before);
+    expect(emoji).toHaveLength(1);
+    expect(emoji[0]?.t === 'ins' && emoji[0].ch).toBe('😀');
+    client.localChange('helllo😃', { start: 8, end: 8 });
+    expect(
+      opsSent(last())
+        .slice(before + 1)
+        .map((o) => (o.t === 'ins' ? o.ch : 'del')),
+    ).toEqual(['del', '😃']);
+    expect(client.rga.text()).toBe('helllo😃');
+  });
+});

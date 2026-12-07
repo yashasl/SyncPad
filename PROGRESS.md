@@ -648,3 +648,35 @@ descending, pre-order walk") in representation only; the produced order is ident
 | -------------------------------------------- | ------- | ------- |
 | local keystroke (insert + text twice)        | 22.4 ms | 0.13 ms |
 | remote op (anchors + apply + restore + text) | 13.7 ms | 0.09 ms |
+
+## v0.4 (2/4) — Correct emoji and a caret-aware diff (2026-12-07)
+
+**User decision**: fix the documented emoji limitation (changes the fixed decision "characters
+are single UTF-16 code units").
+
+**Change**
+
+- CRDT: a character is one code point (`isCharacter`: one code unit, or a high+low surrogate
+  pair). Block counts, `visibleLength`, `visibleIdAt`, `visibleCountThrough`,
+  `localInsert/Delete` use UTF-16 offsets (textarea indexes); edits inside a pair throw
+  `RangeError`. New `visibleCharAt(i)`. Lone surrogates are still accepted by the CRDT so
+  documents written before v0.4 (emoji as two single-unit ops) keep loading.
+- Server: `protocol.ts` accepts exactly one code point and rejects lone surrogates (the spec's
+  default, previously relaxed). The old test "accepts a lone surrogate" was replaced by tests
+  for this new, intended behaviour.
+- Web: `diffText(before, after, caret)` limits the unchanged suffix to the text after the
+  caret, so typing a repeated letter anchors where the user typed; boundaries never split a
+  surrogate pair. The sync client deletes and inserts whole characters.
+
+**Gate**
+
+- crdt 50 (6 new: classification, UTF-16 indexing, no mid-pair edits, concurrent insert next
+  to an emoji, legacy two-op emoji, 3-replica convergence on mixed text with no lone
+  surrogates), server 67 (6 new protocol cases), web 34 (3 new); integration 69/69 including
+  "stores an emoji as one character and rejects a lone surrogate" through the real server.
+- Mutation checks: dropping the surrogate-boundary fix → 2 emoji diff tests fail; ignoring
+  the caret → the repeated-letter anchoring test fails. Both restored.
+- Docker Desktop had stopped (first integration run could not connect); restarted, then 69/69.
+
+**Known limitation**: emoji made of several code points (ZWJ families, flags, skin tones) are
+several characters; concurrent edits can separate them, but the text stays valid Unicode.

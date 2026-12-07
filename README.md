@@ -171,10 +171,9 @@ edit". Serve it over HTTPS in production.
 
 ## Known limitations
 
-- Characters are single UTF-16 code units (this matches textarea indexing). An emoji is two
-  code units, so concurrent edits between its halves can garble it.
-- The textarea diff can't tell which of two identical neighbouring characters was typed;
-  the local text is right, but the merge position relative to concurrent edits may differ.
+- A character is one Unicode code point, so emoji are never broken. Multi-code-point
+  emoji (family/ZWJ sequences, flags, skin tones) are several characters: concurrent edits
+  can separate them into their parts, though the text always stays valid.
 - Every keystroke is an operation and tombstones are never removed, so document size grows
   with history (capped at 200 000 ops per document by default). No snapshots yet.
 - Rate limits are in memory and per server process; a single server instance is assumed.
