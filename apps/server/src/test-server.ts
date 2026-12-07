@@ -69,9 +69,19 @@ export async function startTestServer(
   };
 }
 
+export interface Peer {
+  clientId: string;
+  name: string;
+  start: { c: string; n: number } | null;
+  end: { c: string; n: number } | null;
+}
+
 export type ServerMsg =
   | { type: 'access'; role: 'owner' | 'editor' | 'viewer'; canRename: boolean; title: string }
   | { type: 'title'; title: string }
+  | { type: 'peers'; peers: Peer[] }
+  | ({ type: 'peer' } & Peer)
+  | { type: 'leave'; clientId: string }
   | { type: 'history'; ops: StoredOp[]; done: boolean }
   | { type: 'op'; seq: number; op: Op }
   | { type: 'error'; code: string; message: string };
@@ -132,6 +142,10 @@ export class TestClient {
     client.hello(opts.since ?? 0);
     await client.waitFor((m) => m.type === 'history' && m.done);
     return client;
+  }
+
+  cursor(start: { c: string; n: number }, end: { c: string; n: number }): void {
+    this.sendRaw(JSON.stringify({ type: 'cursor', start, end }));
   }
 
   hello(since = 0): void {

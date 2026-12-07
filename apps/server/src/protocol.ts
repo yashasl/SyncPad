@@ -1,7 +1,10 @@
 import { MAX_N, isCharacter, type Id, type Op } from '@syncpad/crdt';
 
 export type ClientMessage =
-  { type: 'hello'; clientId: string; since: number } | { type: 'op'; op: Op };
+  | { type: 'hello'; clientId: string; since: number }
+  | { type: 'op'; op: Op }
+  /** Caret/selection as the ids of the characters just before start and end (ROOT = start). */
+  | { type: 'cursor'; start: Id; end: Id };
 
 export type ErrorCode =
   | 'BAD_JSON'
@@ -62,10 +65,15 @@ function charId(v: unknown, what: string): Id {
   return { c, n };
 }
 
-function parentId(v: unknown): Id {
-  const o = shape(v, ['c', 'n'], 'op.parent');
+/** ROOT or a character id. */
+function anchorId(v: unknown, what: string): Id {
+  const o = shape(v, ['c', 'n'], what);
   if (o.c === '' && o.n === 0) return { c: '', n: 0 };
-  return charId(o, 'op.parent');
+  return charId(o, what);
+}
+
+function parentId(v: unknown): Id {
+  return anchorId(v, 'op.parent');
 }
 
 const isSurrogate = (u: number) => u >= 0xd800 && u <= 0xdfff;
@@ -114,5 +122,13 @@ export function parseClientMessage(raw: string): ClientMessage {
     const o = shape(v, ['type', 'op'], 'message');
     return { type: 'op', op: parseOp(o.op) };
   }
-  bad('message.type must be "hello" or "op"');
+  if (type === 'cursor') {
+    const o = shape(v, ['type', 'start', 'end'], 'cursor');
+    return {
+      type: 'cursor',
+      start: anchorId(o.start, 'cursor.start'),
+      end: anchorId(o.end, 'cursor.end'),
+    };
+  }
+  bad('message.type must be "hello", "op" or "cursor"');
 }

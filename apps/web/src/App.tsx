@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, createApi, type Api, type Me } from './api.js';
+import { CursorOverlay, PresenceList } from './CursorOverlay.js';
 import { DocumentList } from './DocumentList.js';
 import { googleIdToken, signInErrorMessage } from './firebase.js';
 import { ShareDialog } from './ShareDialog.js';
+import type { PeerCursor } from './presence.js';
 import { SyncClient, type Role, type Status } from './sync.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -115,6 +117,8 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
   const [role, setRole] = useState<Role | null>(null);
   const [title, setTitle] = useState('');
   const [canRename, setCanRename] = useState(false);
+  const [peers, setPeers] = useState<PeerCursor[]>([]);
+  const [text, setText] = useState('');
   const [draft, setDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
@@ -136,6 +140,8 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
         setRole(state.role);
         setTitle(state.title);
         setCanRename(state.canRename);
+        setPeers(state.peers);
+        setText(state.text);
         const ta = textarea.current;
         // Never touch the textarea during IME composition; the client holds remote ops.
         if (!ta || composing.current || ta.value === state.text) return;
@@ -216,6 +222,7 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
           {STATUS_LABEL[status]}
           {readOnly ? ' · view only' : ''}
         </span>
+        <PresenceList peers={peers} />
         <span className="pending" title="Local edits not yet confirmed by the server">
           {pending} pending
         </span>
@@ -254,25 +261,32 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
           {error}
         </p>
       )}
-      <textarea
-        ref={textarea}
-        className="editor"
-        spellCheck={false}
-        readOnly={readOnly}
-        aria-label="Document text"
-        placeholder={readOnly ? 'You can view this document.' : 'Start typing.'}
-        onInput={(e) =>
-          client.current?.localChange(e.currentTarget.value, selection(e.currentTarget))
-        }
-        onCompositionStart={() => {
-          composing.current = true;
-          client.current?.compositionStart();
-        }}
-        onCompositionEnd={(e) => {
-          composing.current = false;
-          client.current?.compositionEnd(e.currentTarget.value, selection(e.currentTarget));
-        }}
-      />
+      <div className="editor-wrap">
+        <textarea
+          ref={textarea}
+          className="editor editor-text"
+          spellCheck={false}
+          readOnly={readOnly}
+          aria-label="Document text"
+          placeholder={readOnly ? 'You can view this document.' : 'Start typing.'}
+          onInput={(e) => {
+            client.current?.localChange(e.currentTarget.value, selection(e.currentTarget));
+            client.current?.cursorMoved(selection(e.currentTarget));
+          }}
+          onSelect={(e) => client.current?.cursorMoved(selection(e.currentTarget))}
+          onCompositionStart={() => {
+            composing.current = true;
+            client.current?.compositionStart();
+          }}
+          onCompositionEnd={(e) => {
+            composing.current = false;
+            client.current?.compositionEnd(e.currentTarget.value, selection(e.currentTarget));
+          }}
+        />
+        {peers.some((p) => p.start !== null) && (
+          <CursorOverlay text={text} peers={peers} textarea={textarea} />
+        )}
+      </div>
       <footer className="note">
         {role === 'owner'
           ? 'You own this document. Use Share to control who can open it.'

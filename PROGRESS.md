@@ -705,3 +705,50 @@ several characters; concurrent edits can separate them, but the text stays valid
   link editor told `canRename:false`; validation and CSRF). Two exact assertions were updated
   for the intended schema/frame changes (new columns; richer access frame).
 - Web 38 (4 new: title state, list/rename API calls, relative time); lint, typecheck → 0.
+
+## v0.4 (4/4) — Live cursors and presence (2026-12-07)
+
+**User decision**: add presence/cursors (listed as out of scope in the original prompt).
+
+**Change**
+
+- Protocol: client → `{type:"cursor", start, end}` (anchor ids: the characters before the
+  caret/selection ends, or ROOT, so cursors follow the text). Server → `{type:"peers"}`
+  snapshot when a socket is ready, `{type:"peer"}` on join/cursor move, `{type:"leave"}` on
+  close (not while a reconnected copy with the same client id is still present). Names:
+  account name, email local part, or "Anonymous". Ephemeral, never stored; own cursor never
+  echoed; per-socket cursor bucket (20/s, burst 40) drops excess updates.
+- Web: `SyncClient.cursorMoved()` (throttled to 100 ms, deduplicated, only after hello,
+  re-sent after every (re)connect); peers resolved to offsets with `visibleCountThrough`
+  (unknown anchors hidden until their ops arrive). `CursorOverlay` mirrors the textarea's
+  font, padding, wrapping, size, scrollbar width and scroll; `PresenceList` shows who is here.
+  Pure layout logic in `presence.ts` (`overlayParts`, `colorFor`).
+- Smoke test: the client now ignores non-op frames and checks that a cursor is relayed
+  between two clients through nginx.
+
+**Problems found and fixed**
+
+- A cursor set while disconnected was never sent after (re)connecting (found by a unit test);
+  the client now flushes its cursor right after `hello`.
+- My first reconnect test passed vacuously (it fired the throttle timer, not the reconnect
+  timer, and inspected the old socket); fixed to select the reconnect timer and assert a second
+  socket opened. Mutation check: removing the flush makes it fail.
+- The smoke client treated every non-history frame as an op and would have crashed on the new
+  `peers`/`peer`/`title` frames; fixed before running it.
+- One exact-frame integration assertion updated for the intended new `peers` frame.
+
+**Gate (v0.4 as a whole)**
+
+- `npm test` → crdt 50, server 67, web 49; integration 78/78 three runs in a row; lint,
+  typecheck, build → 0; `npm audit --omit=dev --audit-level=high` → 0.
+- `npm run bench` (100k chars): local keystroke 0.213 ms, remote op 0.146 ms
+  (v0.3: 22.4 ms and 13.7 ms).
+- Docker with the auth-test override: migration `003_titles.sql` applied to the existing
+  volume; `npm run smoke` → `SMOKE OK` (incl. presence relay); `npm run smoke:auth` →
+  `AUTH SMOKE OK`. Stack restored to normal mode afterwards.
+
+**Known limitations**
+
+- The cursor overlay's pixel alignment was not checked in a browser in this session (no
+  browser automation available); unusual fonts or zoom levels may offset carets slightly.
+- Presence is per server process (single instance assumed, like rate limits).

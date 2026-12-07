@@ -1,6 +1,6 @@
 import { STATUS_CODES, createServer, type IncomingMessage, type Server } from 'node:http';
 import type { Duplex } from 'node:stream';
-import type { Op } from '@syncpad/crdt';
+import type { Id, Op } from '@syncpad/crdt';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { canEdit, type Access, type Accounts, type Role } from './accounts.js';
 import { SESSION_COOKIE, createApi, parseCookies } from './api.js';
@@ -12,6 +12,16 @@ import { ProtocolError, isUuid, parseClientMessage, type ErrorCode } from './pro
 import type { StoredOp, Store } from './store.js';
 
 export const MAX_PAYLOAD_BYTES = 16 * 1024;
+const CURSORS_PER_SECOND = 20;
+const CURSOR_BURST = 40;
+const MAX_NAME_LENGTH = 60;
+
+/** Name shown to collaborators: the account name, the email's local part, or "Anonymous". */
+export function displayNameOf(user: { name: string | null; email: string } | null): string {
+  if (!user) return 'Anonymous';
+  const name = (user.name?.trim() || user.email.split('@')[0] || 'User').slice(0, MAX_NAME_LENGTH);
+  return name;
+}
 const HOUR_MS = 60 * 60 * 1000;
 
 interface Conn {
@@ -24,6 +34,12 @@ interface Conn {
   readonly userId: string | null;
   role: Role | null;
   canRename: boolean;
+  /** Shown to other people in the document (account name, or "Anonymous"). */
+  readonly displayName: string;
+  /** Last caret/selection anchors (ephemeral, never stored). */
+  cursor: { start: Id; end: Id } | null;
+  /** Cursor updates beyond this are dropped silently (they are only cosmetic). */
+  readonly cursorBucket: TokenBucket;
   clientId: string | null;
   /** False until the full history has been sent; broadcasts are queued meanwhile. */
   ready: boolean;
@@ -174,6 +190,7 @@ export function createSyncServer(
             docId,
             session?.sessionId ?? null,
             session?.user.id ?? null,
+            displayNameOf(session?.user ?? null),
             release,
           );
         });
@@ -226,6 +243,7 @@ export function createSyncServer(
     docId: string | null,
     sessionId: string | null,
     userId: string | null,
+    displayName: string,
     release: () => void,
   ) {
     const conn: Conn = {
@@ -237,6 +255,9 @@ export function createSyncServer(
       userId,
       role: null,
       canRename: false,
+      displayName,
+      cursor: null,
+      cursorBucket: new TokenBucket(CURSORS_PER_SECOND, CURSOR_BURST),
       clientId: null,
       ready: false,
       queued: [],
@@ -259,7 +280,9 @@ export function createSyncServer(
       conns.delete(conn);
       release();
       if (docId !== null) {
-        rooms.get(docId)?.conns.delete(conn);
+        const room = rooms.get(docId);
+        room?.conns.delete(conn);
+        if (room && conn.ready) announceLeave(room, conn);
         dropRoomIfIdle(docId);
       }
     });
@@ -297,6 +320,13 @@ export function createSyncServer(
 
     if (conn.clientId === null)
       return fail(conn, 'HELLO_REQUIRED', 'the first message must be hello');
+    if (msg.type === 'cursor') {
+      if (!conn.cursorBucket.take()) return; // cosmetic: drop, do not punish
+      conn.cursor = { start: msg.start, end: msg.end };
+      const room = rooms.get(docId);
+      if (room && conn.ready) sendToOthers(room, conn, peerFrame(conn));
+      return;
+    }
     if (!conn.bucket.take()) return fail(conn, 'RATE_LIMITED', 'too many ops, slow down');
     const op = msg.op;
     if (op.t === 'ins' && op.id.c !== conn.clientId) {
@@ -416,6 +446,39 @@ export function createSyncServer(
     }
     conn.queued = [];
     conn.ready = true;
+    // Presence: tell the newcomer who is here, and everyone else that it joined.
+    const room = rooms.get(docId);
+    if (room) {
+      const peers = [...room.conns].filter((c) => c !== conn && c.ready && !c.closing);
+      send(conn, { type: 'peers', peers: peers.map(peerInfo) });
+      sendToOthers(room, conn, peerFrame(conn));
+    }
+  }
+
+  function peerInfo(c: Conn) {
+    return {
+      clientId: c.clientId as string,
+      name: c.displayName,
+      start: c.cursor?.start ?? null,
+      end: c.cursor?.end ?? null,
+    };
+  }
+
+  function peerFrame(c: Conn) {
+    return { type: 'peer' as const, ...peerInfo(c) };
+  }
+
+  function sendToOthers(room: Room, from: Conn, msg: unknown): void {
+    const frame = JSON.stringify(msg);
+    for (const c of room.conns) {
+      if (c !== from && c.ready && !c.closing && c.ws.readyState === c.ws.OPEN) c.ws.send(frame);
+    }
+  }
+
+  /** A reconnect can briefly overlap the old socket; only announce when no copy remains. */
+  function announceLeave(room: Room, conn: Conn): void {
+    const stillHere = [...room.conns].some((c) => c.clientId === conn.clientId && c.ready);
+    if (!stillHere) sendToOthers(room, conn, { type: 'leave', clientId: conn.clientId });
   }
 
   const heartbeat = setInterval(() => {

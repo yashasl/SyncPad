@@ -393,3 +393,93 @@ describe('document title', () => {
     expect(state()).toMatchObject({ role: 'viewer', canRename: false });
   });
 });
+
+describe('presence', () => {
+  const A = '22222222-2222-4222-8222-222222222222';
+  const cursorsSent = (s: FakeSocket) =>
+    s.sent.filter((m) => (m as { type: string }).type === 'cursor') as {
+      start: { c: string; n: number };
+      end: { c: string; n: number };
+    }[];
+
+  it('tracks peers from snapshot, updates and leaves, resolving anchors to offsets', () => {
+    last().open();
+    client.localChange('hello', { start: 5, end: 5 });
+    const ids = opsSent(last()).map((o) => o.id);
+    echoAll(last());
+    last().receive({
+      type: 'peers',
+      peers: [{ clientId: A, name: 'Ann', start: null, end: null }],
+    });
+    expect(state().peers).toEqual([
+      expect.objectContaining({ clientId: A, name: 'Ann', start: null, end: null }),
+    ]);
+    // Ann's caret after "hel" (anchor = id of "l").
+    last().receive({ type: 'peer', clientId: A, name: 'Ann', start: ids[2], end: ids[2] });
+    expect(state().peers[0]).toMatchObject({ start: 3, end: 3 });
+    // A remote insert at the start moves her caret along with the text.
+    const other = new Rga(OTHER);
+    for (const op of opsSent(last())) other.apply(op);
+    last().receive({ type: 'op', seq: 99, op: other.localInsert(0, '>') });
+    expect(state().peers[0]).toMatchObject({ start: 4, end: 4 });
+    last().receive({ type: 'leave', clientId: A });
+    expect(state().peers).toEqual([]);
+  });
+
+  it('hides a peer whose anchor has not arrived yet', () => {
+    last().open();
+    last().receive({
+      type: 'peer',
+      clientId: A,
+      name: 'Ann',
+      start: { c: 'unknown', n: 7 },
+      end: { c: 'unknown', n: 7 },
+    });
+    expect(state().peers[0]).toMatchObject({ start: null, end: null });
+  });
+
+  it('sends its own cursor as anchor ids, throttled and deduplicated, only after hello', () => {
+    client.cursorMoved({ start: 0, end: 0 }); // not connected yet: nothing sent
+    expect(sockets[0]?.sent).toEqual([]);
+    last().open();
+    client.localChange('abc', { start: 3, end: 3 });
+    const ids = opsSent(last()).map((o) => o.id);
+    while (timers.length > 0) (timers.shift() as { fn: () => void }).fn(); // end throttle window
+    client.cursorMoved({ start: 1, end: 3 });
+    expect(cursorsSent(last()).at(-1)).toEqual({ type: 'cursor', start: ids[0], end: ids[2] });
+    // Within the throttle window only the latest position is sent, once.
+    client.cursorMoved({ start: 2, end: 2 });
+    client.cursorMoved({ start: 3, end: 3 });
+    const before = cursorsSent(last()).length;
+    (timers.shift() as { fn: () => void }).fn();
+    expect(cursorsSent(last())).toHaveLength(before + 1);
+    expect(cursorsSent(last()).at(-1)).toMatchObject({ start: ids[2], end: ids[2] });
+    // Same position again: not resent.
+    client.cursorMoved({ start: 3, end: 3 });
+    (timers.shift() as { fn: () => void } | undefined)?.fn();
+    expect(cursorsSent(last())).toHaveLength(before + 1);
+  });
+
+  it('shares the latest cursor right after hello when (re)connecting', () => {
+    client.cursorMoved({ start: 0, end: 0 }); // before the socket is open
+    last().open();
+    expect(last().sent.map((m) => (m as { type: string }).type)).toEqual(['hello', 'cursor']);
+    last().drop();
+    // The reconnect timer is the 75 ms one (base 100, random 0.5); the 100 ms one is the throttle.
+    (timers.find((t) => t.ms === 75) as { fn: () => void }).fn();
+    expect(sockets).toHaveLength(2);
+    last().open();
+    expect(last()).toBe(sockets[1]);
+    expect(last().sent.map((m) => (m as { type: string }).type)).toEqual(['hello', 'cursor']);
+  });
+
+  it('forgets peers when the connection drops', () => {
+    last().open();
+    last().receive({
+      type: 'peers',
+      peers: [{ clientId: A, name: 'Ann', start: null, end: null }],
+    });
+    last().drop();
+    expect(state().peers).toEqual([]);
+  });
+});

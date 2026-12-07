@@ -1,4 +1,5 @@
-import { ROOT, Rga, opKey, type Id, type Op } from '@syncpad/crdt';
+import { CrdtError, ROOT, Rga, key, opKey, type Id, type Op } from '@syncpad/crdt';
+import { colorFor, type PeerCursor } from './presence.js';
 
 /**
  * Client-side sync logic, independent of React and of the real WebSocket so it can be
@@ -26,6 +27,8 @@ export interface SyncState {
   /** Document title ('' = untitled) and whether this user may rename it. */
   title: string;
   canRename: boolean;
+  /** Other people in the document, with carets resolved to offsets in `text`. */
+  peers: PeerCursor[];
 }
 
 /** The subset of the browser WebSocket API used here. */
@@ -60,7 +63,20 @@ type ServerMessage =
   | { type: 'op'; seq: number; op: Op }
   | { type: 'error'; code: string; message: string }
   | { type: 'access'; role: Role; title?: string; canRename?: boolean }
-  | { type: 'title'; title: string };
+  | { type: 'title'; title: string }
+  | { type: 'peers'; peers: WirePeer[] }
+  | ({ type: 'peer' } & WirePeer)
+  | { type: 'leave'; clientId: string };
+
+interface WirePeer {
+  clientId: string;
+  name: string;
+  start: Id | null;
+  end: Id | null;
+}
+
+/** Cursor updates are sent at most this often. */
+const CURSOR_INTERVAL_MS = 100;
 
 export interface TextChange {
   index: number;
@@ -143,6 +159,10 @@ export class SyncClient {
   private role: Role | null = null;
   private title = '';
   private canRename = false;
+  private readonly peerMap = new Map<string, WirePeer>();
+  private cursorTimer: unknown = null;
+  private sentCursor = '';
+  private wantedCursor: { start: Id; end: Id } | null = null;
 
   constructor(options: SyncClientOptions) {
     this.opts = {
@@ -195,6 +215,61 @@ export class SyncClient {
     this.emit();
   }
 
+  /**
+   * Shares this user's caret/selection with collaborators. Sent as the ids of the characters
+   * before start and end, so it stays on the same characters while others type; throttled.
+   */
+  cursorMoved(selection: Selection): void {
+    const anchor = (index: number): Id =>
+      index <= 0 ? ROOT : (this.rga.visibleIdAt(index - 1) ?? ROOT);
+    this.wantedCursor = { start: anchor(selection.start), end: anchor(selection.end) };
+    if (this.cursorTimer === null) {
+      this.flushCursor();
+      this.cursorTimer = this.opts.setTimer(() => {
+        this.cursorTimer = null;
+        this.flushCursor();
+      }, CURSOR_INTERVAL_MS);
+    }
+  }
+
+  private flushCursor(): void {
+    const c = this.wantedCursor;
+    if (!c || !this.socket || this.socket.readyState !== OPEN || this.status !== 'connected') {
+      return;
+    }
+    const sig = `${key(c.start)}|${key(c.end)}`;
+    if (sig === this.sentCursor) return;
+    this.sentCursor = sig;
+    this.socket.send(JSON.stringify({ type: 'cursor', start: c.start, end: c.end }));
+  }
+
+  /** Peers with their anchors turned into offsets; anchors not received yet are hidden. */
+  private resolvedPeers(): PeerCursor[] {
+    const at = (id: Id | null): number | null => {
+      if (id === null) return null;
+      try {
+        return this.rga.visibleCountThrough(id);
+      } catch (err) {
+        if (err instanceof CrdtError) return null;
+        throw err;
+      }
+    };
+    return [...this.peerMap.values()]
+      .filter((p) => p.clientId !== this.opts.clientId)
+      .map((p) => {
+        const start = at(p.start);
+        const end = at(p.end);
+        const known = start !== null && end !== null;
+        return {
+          clientId: p.clientId,
+          name: p.name,
+          color: colorFor(p.clientId),
+          start: known ? start : null,
+          end: known ? end : null,
+        };
+      });
+  }
+
   private applyLocalText(newText: string, selection: Selection): void {
     const { index, deleteCount, insert } = diffText(this.rga.text(), newText, selection.end);
     const ops: Op[] = [];
@@ -238,6 +313,8 @@ export class SyncClient {
         JSON.stringify({ type: 'hello', clientId: this.opts.clientId, since: this.lastSeq }),
       );
       for (const op of this.outbox) socket.send(JSON.stringify({ type: 'op', op }));
+      // Re-share the cursor on every (re)connect; the server keeps it for the peers snapshot.
+      this.flushCursor();
       this.emit();
     };
     socket.onmessage = (ev) => {
@@ -252,9 +329,12 @@ export class SyncClient {
       if (ev.code === 1008) {
         // Policy violation: retrying would be rejected again.
         this.error = this.lastErrorFrame ?? (ev.reason || 'connection rejected by the server');
+        this.peerMap.clear();
         this.setStatus('error');
         return;
       }
+      this.peerMap.clear();
+      this.sentCursor = '';
       this.setStatus('offline');
       this.scheduleReconnect();
     };
@@ -273,6 +353,22 @@ export class SyncClient {
     try {
       msg = JSON.parse(String(data)) as ServerMessage;
     } catch {
+      return;
+    }
+    if (msg.type === 'peers') {
+      this.peerMap.clear();
+      for (const p of msg.peers) this.peerMap.set(p.clientId, p);
+      this.emit();
+      return;
+    }
+    if (msg.type === 'peer') {
+      const { clientId, name, start, end } = msg;
+      this.peerMap.set(clientId, { clientId, name, start, end });
+      this.emit();
+      return;
+    }
+    if (msg.type === 'leave') {
+      if (this.peerMap.delete(msg.clientId)) this.emit();
       return;
     }
     if (msg.type === 'title') {
@@ -344,6 +440,7 @@ export class SyncClient {
       role: this.role,
       title: this.title,
       canRename: this.canRename,
+      peers: this.resolvedPeers(),
     });
   }
 }

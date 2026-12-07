@@ -47,6 +47,7 @@ class Client {
     this.rga = new Rga(this.id);
     this.lastSeq = 0;
     this.ready = false;
+    this.peers = new Map();
     this.ws = new WebSocket(`${WS_BASE}/ws?doc=${doc}`, { origin: ORIGIN });
     this.ws.on('open', () =>
       this.ws.send(JSON.stringify({ type: 'hello', clientId: this.id, since: 0 })),
@@ -54,7 +55,19 @@ class Client {
     this.ws.on('message', (data) => {
       const msg = JSON.parse(data.toString());
       if (msg.type === 'error') throw new Error(`server error ${msg.code}: ${msg.message}`);
-      if (msg.type === 'access') return; // role announcement (v0.2)
+      if (msg.type === 'peers') {
+        for (const p of msg.peers) this.peers.set(p.clientId, p);
+        return;
+      }
+      if (msg.type === 'peer') {
+        this.peers.set(msg.clientId, msg);
+        return;
+      }
+      if (msg.type === 'leave') {
+        this.peers.delete(msg.clientId);
+        return;
+      }
+      if (msg.type !== 'history' && msg.type !== 'op') return; // access, title, …
       const ops = msg.type === 'history' ? msg.ops : [{ seq: msg.seq, op: msg.op }];
       for (const { seq, op } of ops) {
         this.rga.apply(op);
@@ -68,6 +81,9 @@ class Client {
   }
   remove(index) {
     this.ws.send(JSON.stringify({ type: 'op', op: this.rga.localDelete(index) }));
+  }
+  cursor(start, end) {
+    this.ws.send(JSON.stringify({ type: 'cursor', start, end }));
   }
   close() {
     this.ws.close();
@@ -147,6 +163,20 @@ check(
   'two clients converge',
   a.rga.text() === b.rga.text() && a.rga.pendingCount === 0 && b.rga.pendingCount === 0,
   JSON.stringify(a.rga.text()),
+);
+
+// 4b. Presence: each client sees the other, and cursors are relayed through the proxy.
+await until('presence', () => a.peers.has(b.id) && b.peers.has(a.id));
+const anchor = a.rga.visibleIdAt(2);
+a.cursor(anchor, anchor);
+await until('cursor relayed', () => {
+  const p = b.peers.get(a.id);
+  return p?.start?.c === anchor.c && p.start.n === anchor.n;
+});
+check(
+  'presence and cursors are relayed between clients',
+  true,
+  `B sees A at ${anchor.c.slice(0, 8)}:${anchor.n}`,
 );
 
 // 5. A late joiner rebuilds the same text from Postgres history.
