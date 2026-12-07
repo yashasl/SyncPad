@@ -21,6 +21,14 @@ export interface Sharing {
   members: { email: string; name: string | null; role: Role }[];
 }
 
+export interface DocumentSummary {
+  id: string;
+  title: string;
+  role: Role;
+  updatedAt: string;
+  createdAt: string;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -57,6 +65,9 @@ export function createApi(fetchImpl: Fetch = (...args) => fetch(...args)) {
       }),
     logout: () => call<void>('POST', '/api/logout', {}),
     createDoc: () => call<{ id: string }>('POST', '/api/docs', {}),
+    listDocs: () => call<{ documents: DocumentSummary[] }>('GET', '/api/docs'),
+    setTitle: (doc: string, title: string) =>
+      call<{ title: string }>('PUT', `/api/docs/${encodeURIComponent(doc)}/title`, { title }),
     sharing: (doc: string) => call<Sharing>('GET', `/api/docs/${encodeURIComponent(doc)}/members`),
     setMember: (doc: string, email: string, role: 'editor' | 'viewer' | null) =>
       call<Sharing>('PUT', `/api/docs/${encodeURIComponent(doc)}/members`, { email, role }),

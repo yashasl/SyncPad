@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ApiError, createApi, type Me } from './api.js';
+import { ApiError, createApi, type Api, type Me } from './api.js';
+import { DocumentList } from './DocumentList.js';
 import { googleIdToken, signInErrorMessage } from './firebase.js';
 import { ShareDialog } from './ShareDialog.js';
 import { SyncClient, type Role, type Status } from './sync.js';
@@ -7,11 +8,15 @@ import { SyncClient, type Role, type Status } from './sync.js';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const api = createApi();
 
-/** Reads ?doc=<uuid>, or creates one and puts it in the URL without reloading. */
-function documentId(): string {
+/** The ?doc=<uuid> of the current URL, if valid. */
+function docFromUrl(): string | null {
+  const doc = new URL(window.location.href).searchParams.get('doc');
+  return doc && UUID_RE.test(doc) ? doc : null;
+}
+
+/** Creates a new link document id and puts it in the URL without reloading. */
+function newLinkDoc(): string {
   const url = new URL(window.location.href);
-  const doc = url.searchParams.get('doc');
-  if (doc && UUID_RE.test(doc)) return doc;
   const fresh = crypto.randomUUID();
   url.searchParams.set('doc', fresh);
   window.history.replaceState(null, '', url);
@@ -30,24 +35,90 @@ const STATUS_LABEL: Record<Status, string> = {
   error: 'error',
 };
 
+/**
+ * Routes: ?doc=<uuid> opens the editor. Without it, signed-in users see "My documents";
+ * everyone else gets a new "anyone with the link" document, as in v0.1.
+ */
 export function App() {
-  const textarea = useRef<HTMLTextAreaElement>(null);
-  const client = useRef<SyncClient | null>(null);
-  const composing = useRef(false);
-  const [doc] = useState(documentId);
-  const [status, setStatus] = useState<Status>('connecting');
-  const [pending, setPending] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const [role, setRole] = useState<Role | null>(null);
   const [me, setMe] = useState<Me | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [signingIn, setSigningIn] = useState(false);
-  const [sharing, setSharing] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [doc, setDoc] = useState<string | null>(docFromUrl);
 
   useEffect(() => {
     api.me().then(setMe, () => setMe({ authEnabled: false, firebase: null, user: null }));
   }, []);
+
+  useEffect(() => {
+    if (doc === null && me !== null && me.user === null) setDoc(newLinkDoc());
+  }, [doc, me]);
+
+  if (doc !== null) return <Editor doc={doc} me={me} />;
+  if (me?.user) return <DocumentList api={api} me={me} account={<Account me={me} />} />;
+  return <main className="app">Loading…</main>;
+}
+
+/** Sign-in / signed-in user controls shared by every page. */
+export function Account({ me, onError }: { me: Me | null; onError?: (m: string | null) => void }) {
+  const [signingIn, setSigningIn] = useState(false);
+  const user = me?.user ?? null;
+
+  async function signIn() {
+    if (!me?.firebase) return;
+    setSigningIn(true);
+    onError?.(null);
+    try {
+      await api.signIn(await googleIdToken(me.firebase));
+      window.location.reload(); // reconnect with the new session cookie
+    } catch (err) {
+      onError?.(err instanceof ApiError ? err.message : signInErrorMessage(err));
+      setSigningIn(false);
+    }
+  }
+
+  async function signOut() {
+    await api.logout().catch(() => undefined);
+    window.location.assign('/');
+  }
+
+  if (user) {
+    return (
+      <>
+        <span className="user" title={user.email}>
+          {user.name ?? user.email}
+        </span>
+        <button type="button" onClick={() => void signOut()}>
+          Sign out
+        </button>
+      </>
+    );
+  }
+  if (!me?.authEnabled) return null;
+  return (
+    <button type="button" disabled={signingIn} onClick={() => void signIn()}>
+      {signingIn ? 'Signing in…' : 'Sign in with Google'}
+    </button>
+  );
+}
+
+/** Opens a new private document (signed-in users) and navigates to it. */
+export async function openNewPrivateDoc(client: Api): Promise<void> {
+  const { id } = await client.createDoc();
+  window.location.assign(`/?doc=${id}`);
+}
+
+function Editor({ doc, me }: { doc: string; me: Me | null }) {
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const client = useRef<SyncClient | null>(null);
+  const composing = useRef(false);
+  const [status, setStatus] = useState<Status>('connecting');
+  const [pending, setPending] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [role, setRole] = useState<Role | null>(null);
+  const [title, setTitle] = useState('');
+  const [canRename, setCanRename] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     const c = new SyncClient({
@@ -63,6 +134,8 @@ export function App() {
         setPending(state.pending);
         setError(state.error);
         setRole(state.role);
+        setTitle(state.title);
+        setCanRename(state.canRename);
         const ta = textarea.current;
         // Never touch the textarea during IME composition; the client holds remote ops.
         if (!ta || composing.current || ta.value === state.text) return;
@@ -79,6 +152,10 @@ export function App() {
     };
   }, [doc]);
 
+  useEffect(() => {
+    document.title = title ? `${title} · SyncPad` : 'SyncPad';
+  }, [title]);
+
   const selection = (ta: HTMLTextAreaElement) => ({
     start: ta.selectionStart,
     end: ta.selectionEnd,
@@ -94,31 +171,16 @@ export function App() {
     }
   }
 
-  async function newPrivateDoc() {
+  async function saveTitle() {
+    if (draft === null) return;
+    const next = draft.trim();
+    setDraft(null);
+    if (next === title) return;
     try {
-      const { id } = await api.createDoc();
-      window.location.assign(`/?doc=${id}`);
+      setTitle((await api.setTitle(doc, next)).title);
     } catch (err) {
       setNotice((err as Error).message);
     }
-  }
-
-  async function signIn() {
-    if (!me?.firebase) return;
-    setSigningIn(true);
-    setNotice(null);
-    try {
-      await api.signIn(await googleIdToken(me.firebase));
-      window.location.reload(); // reconnect with the new session cookie
-    } catch (err) {
-      setNotice(err instanceof ApiError ? err.message : signInErrorMessage(err));
-      setSigningIn(false);
-    }
-  }
-
-  async function signOut() {
-    await api.logout().catch(() => undefined);
-    window.location.reload();
   }
 
   const readOnly = role === 'viewer';
@@ -127,7 +189,29 @@ export function App() {
   return (
     <main className="app">
       <header className="bar">
-        <h1>SyncPad</h1>
+        <h1>
+          <a href="/" className="home">
+            SyncPad
+          </a>
+        </h1>
+        <input
+          className="title"
+          aria-label="Document title"
+          placeholder="Untitled"
+          maxLength={200}
+          value={draft ?? title}
+          readOnly={!canRename}
+          title={canRename ? 'Rename' : 'Only owners and editors can rename'}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => void saveTitle()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.currentTarget.blur();
+            if (e.key === 'Escape') {
+              setDraft(null);
+              e.currentTarget.blur();
+            }
+          }}
+        />
         <span className={`status status-${status}`} role="status">
           {STATUS_LABEL[status]}
           {readOnly ? ' · view only' : ''}
@@ -143,25 +227,22 @@ export function App() {
             Share
           </button>
         )}
-        {user ? (
+        {user && (
           <>
-            <button type="button" onClick={() => void newPrivateDoc()}>
+            <a className="button" href="/">
+              My documents
+            </a>
+            <button
+              type="button"
+              onClick={() =>
+                void openNewPrivateDoc(api).catch((err: Error) => setNotice(err.message))
+              }
+            >
               New private doc
             </button>
-            <span className="user" title={user.email}>
-              {user.name ?? user.email}
-            </span>
-            <button type="button" onClick={() => void signOut()}>
-              Sign out
-            </button>
           </>
-        ) : (
-          me?.authEnabled && (
-            <button type="button" disabled={signingIn} onClick={() => void signIn()}>
-              {signingIn ? 'Signing in…' : 'Sign in with Google'}
-            </button>
-          )
         )}
+        <Account me={me} onError={setNotice} />
       </header>
       {notice && (
         <p className="error" role="alert">

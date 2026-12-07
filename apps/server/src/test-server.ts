@@ -70,7 +70,8 @@ export async function startTestServer(
 }
 
 export type ServerMsg =
-  | { type: 'access'; role: 'owner' | 'editor' | 'viewer' }
+  | { type: 'access'; role: 'owner' | 'editor' | 'viewer'; canRename: boolean; title: string }
+  | { type: 'title'; title: string }
   | { type: 'history'; ops: StoredOp[]; done: boolean }
   | { type: 'op'; seq: number; op: Op }
   | { type: 'error'; code: string; message: string };

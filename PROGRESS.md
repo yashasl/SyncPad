@@ -680,3 +680,28 @@ are single UTF-16 code units").
 
 **Known limitation**: emoji made of several code points (ZWJ families, flags, skin tones) are
 several characters; concurrent edits can separate them, but the text stays valid Unicode.
+
+## v0.4 (3/4) — My documents and titles (2026-12-07)
+
+**Change**
+
+- `migrations/003_titles.sql`: `documents.title` (text, `char_length <= 200`, default `''`)
+  and `documents.updated_at` (backfilled from the newest operation); `Store.append` bumps
+  `updated_at` on every stored op.
+- API: `GET /api/docs` (signed-in; the user's documents with role, newest edit first, max 200)
+  and `PUT /api/docs/:id/title` (CSRF-checked, exact keys; owners and editors who are members
+  only, everyone else gets 404; trimmed, max 200 code points, no control characters — checked
+  without a regex so no lint rule had to be disabled).
+- WebSocket: the `access` frame now also carries `title` and `canRename`; a rename is pushed to
+  every open socket as `{type:"title", title}`. Link-only editors can type but not rename.
+- Web: `/` shows "My documents" for signed-in users (others still get a new link document),
+  an editable title in the editor header, "My documents" link, `document.title` follows the
+  document title. All values are rendered as text.
+
+**Gate**
+
+- Integration 73/73 (4 new: list contents/order/roles and 401; rename by owner and editor with
+  live push and late-joiner title; rename refused for viewer, stranger (IDOR), anonymous, and
+  link editor told `canRename:false`; validation and CSRF). Two exact assertions were updated
+  for the intended schema/frame changes (new columns; richer access frame).
+- Web 38 (4 new: title state, list/rename API calls, relative time); lint, typecheck → 0.

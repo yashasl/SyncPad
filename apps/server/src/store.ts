@@ -126,7 +126,7 @@ export class Store {
   /** Bumps last_seq under the row lock; null if the doc is missing or at its op cap. */
   private async nextSeq(client: PoolClient, docId: string): Promise<number | null> {
     const { rows } = await client.query<{ last_seq: string }>(
-      `UPDATE documents SET last_seq = last_seq + 1, op_count = op_count + 1
+      `UPDATE documents SET last_seq = last_seq + 1, op_count = op_count + 1, updated_at = now()
         WHERE id = $1 AND op_count < $2 RETURNING last_seq`,
       [docId, this.maxOpsPerDoc],
     );

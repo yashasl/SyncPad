@@ -23,6 +23,9 @@ export interface SyncState {
   error: string | null;
   /** Access level announced by the server (null until the first hello is answered). */
   role: Role | null;
+  /** Document title ('' = untitled) and whether this user may rename it. */
+  title: string;
+  canRename: boolean;
 }
 
 /** The subset of the browser WebSocket API used here. */
@@ -56,7 +59,8 @@ type ServerMessage =
   | { type: 'history'; ops: { seq: number; op: Op }[]; done: boolean }
   | { type: 'op'; seq: number; op: Op }
   | { type: 'error'; code: string; message: string }
-  | { type: 'access'; role: Role };
+  | { type: 'access'; role: Role; title?: string; canRename?: boolean }
+  | { type: 'title'; title: string };
 
 export interface TextChange {
   index: number;
@@ -137,6 +141,8 @@ export class SyncClient {
   private heldRemote: Op[] = [];
   private selection: Selection = { start: 0, end: 0 };
   private role: Role | null = null;
+  private title = '';
+  private canRename = false;
 
   constructor(options: SyncClientOptions) {
     this.opts = {
@@ -269,8 +275,15 @@ export class SyncClient {
     } catch {
       return;
     }
+    if (msg.type === 'title') {
+      this.title = msg.title;
+      this.emit();
+      return;
+    }
     if (msg.type === 'access') {
       this.role = msg.role;
+      this.title = msg.title ?? this.title;
+      this.canRename = msg.canRename ?? false;
       this.emit();
       return;
     }
@@ -329,6 +342,8 @@ export class SyncClient {
       pending: this.outbox.length,
       error: this.error,
       role: this.role,
+      title: this.title,
+      canRename: this.canRename,
     });
   }
 }

@@ -530,3 +530,104 @@ describe('roles and link access', () => {
     ).toBe(0);
   });
 });
+
+describe('my documents and titles', () => {
+  it('lists only my documents with my role, most recently edited first', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const bobEmail = email();
+    const bob = await signedIn(st, bobEmail);
+    const first = await newDoc(alice);
+    const second = await newDoc(alice);
+    await newDoc(bob); // not shared with alice
+    await alice.json(`/api/docs/${first}/members`, 'PUT', { email: bobEmail, role: 'viewer' });
+    // Editing "first" makes it the most recently edited.
+    await new Promise((r) => setTimeout(r, 20));
+    const a = await alice.join(st, first);
+    a.send(ins(a.clientId, 1, ROOT_ID, 'x'));
+    await a.waitForSeen(1);
+
+    const res = await alice.fetch('/api/docs');
+    expect(res.status).toBe(200);
+    const { documents } = (await res.json()) as {
+      documents: { id: string; title: string; role: string; updatedAt: string }[];
+    };
+    expect(documents.map((d) => [d.id, d.role, d.title])).toEqual([
+      [first, 'owner', ''],
+      [second, 'owner', ''],
+    ]);
+    expect(Date.parse(documents[0]?.updatedAt as string)).toBeGreaterThan(
+      Date.parse(documents[1]?.updatedAt as string),
+    );
+    const bobs = (await (await bob.fetch('/api/docs')).json()) as {
+      documents: { id: string; role: string }[];
+    };
+    expect(bobs.documents.find((d) => d.id === first)?.role).toBe('viewer');
+    expect((await new Browser(st.base).fetch('/api/docs')).status).toBe(401);
+  });
+
+  it('lets owners and editors rename, and pushes the title to open sockets', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const bobEmail = email();
+    const bob = await signedIn(st, bobEmail);
+    const doc = await newDoc(alice);
+    await alice.json(`/api/docs/${doc}/members`, 'PUT', { email: bobEmail, role: 'editor' });
+    const watcher = await bob.join(st, doc);
+    expect(watcher.messages[0]).toEqual({
+      type: 'access',
+      role: 'editor',
+      canRename: true,
+      title: '',
+    });
+
+    const r = await alice.json(`/api/docs/${doc}/title`, 'PUT', { title: '  Plan 🚀 ' });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ title: 'Plan 🚀' });
+    await watcher.waitFor((m) => m.type === 'title' && m.title === 'Plan 🚀');
+    expect((await bob.json(`/api/docs/${doc}/title`, 'PUT', { title: 'Bob' })).status).toBe(200);
+
+    const late = await alice.join(st, doc);
+    expect(late.messages[0]).toMatchObject({ type: 'access', role: 'owner', title: 'Bob' });
+  });
+
+  it('refuses rename to viewers, link-only users and strangers (IDOR)', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const bobEmail = email();
+    const bob = await signedIn(st, bobEmail);
+    const carol = await signedIn(st, email());
+    const doc = await newDoc(alice);
+    await alice.json(`/api/docs/${doc}/members`, 'PUT', { email: bobEmail, role: 'viewer' });
+    await alice.json(`/api/docs/${doc}/link-access`, 'PUT', { linkAccess: 'edit' });
+    expect((await bob.json(`/api/docs/${doc}/title`, 'PUT', { title: 'x' })).status).toBe(404);
+    expect((await carol.json(`/api/docs/${doc}/title`, 'PUT', { title: 'x' })).status).toBe(404);
+    expect(
+      (await new Browser(st.base).json(`/api/docs/${doc}/title`, 'PUT', { title: 'x' })).status,
+    ).toBe(401);
+    // A link editor can type but cannot rename, and is told so.
+    const linkEditor = await joinWith(st, doc);
+    expect(linkEditor.messages[0]).toMatchObject({ role: 'editor', canRename: false });
+    const { rows } = await st.s.pool.query<{ title: string }>(
+      'SELECT title FROM documents WHERE id = $1',
+      [doc],
+    );
+    expect(rows).toEqual([{ title: '' }]);
+  });
+
+  it('validates titles and requires CSRF protection', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const doc = await newDoc(alice);
+    const put = (body: unknown, headers?: Record<string, string>) =>
+      alice.json(`/api/docs/${doc}/title`, 'PUT', body, headers);
+    expect((await put({ title: 'x'.repeat(201) })).status).toBe(400);
+    expect((await put({ title: '😀'.repeat(200) })).status).toBe(200); // 200 characters
+    expect((await put({ title: 'a\u0000b' })).status).toBe(400);
+    expect((await put({ title: 'line\nbreak' })).status).toBe(400);
+    expect((await put({ title: 5 })).status).toBe(400);
+    expect((await put({ title: 'ok', extra: 1 })).status).toBe(400);
+    expect((await put({ title: 'ok' }, { Origin: 'https://evil.example' })).status).toBe(403);
+    expect((await put({ title: 'ok' }, { 'Content-Type': 'text/plain' })).status).toBe(415);
+  });
+});

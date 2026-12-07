@@ -227,7 +227,7 @@ describe('sync', () => {
     const doc = randomUUID();
     const c = await join(s, doc);
     expect(c.messages).toEqual([
-      { type: 'access', role: 'editor' },
+      { type: 'access', role: 'editor', canRename: false, title: '' },
       { type: 'history', ops: [], done: true },
     ]);
     expect(await count(s, 'SELECT count(*)::int AS n FROM documents WHERE id = $1', [doc])).toBe(0);

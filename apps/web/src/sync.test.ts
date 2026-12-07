@@ -379,3 +379,17 @@ describe('caret-aware, emoji-safe diff', () => {
     expect(client.rga.text()).toBe('helllo😃');
   });
 });
+
+describe('document title', () => {
+  it('takes the title and rename permission from access, and live title updates', () => {
+    last().open();
+    expect(state().title).toBe('');
+    expect(state().canRename).toBe(false);
+    last().receive({ type: 'access', role: 'editor', title: 'Plan', canRename: true });
+    expect(state()).toMatchObject({ role: 'editor', title: 'Plan', canRename: true });
+    last().receive({ type: 'title', title: 'Plan v2' });
+    expect(state().title).toBe('Plan v2');
+    last().receive({ type: 'access', role: 'viewer', title: 'Plan v2', canRename: false });
+    expect(state()).toMatchObject({ role: 'viewer', canRename: false });
+  });
+});

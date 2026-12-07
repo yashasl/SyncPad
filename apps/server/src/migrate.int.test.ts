@@ -60,6 +60,8 @@ describe('migrations', () => {
       'documents.op_count',
       'documents.created_at',
       'documents.link_access',
+      'documents.title',
+      'documents.updated_at',
       'operations.doc_id',
       'operations.seq',
       'operations.op_key',
