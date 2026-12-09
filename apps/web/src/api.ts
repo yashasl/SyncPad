@@ -19,6 +19,8 @@ export interface Me {
 export interface Sharing {
   linkAccess: LinkAccess;
   members: { email: string; name: string | null; role: Role }[];
+  /** Invitations for people who have not signed in yet. */
+  invites: { email: string; role: 'editor' | 'viewer' }[];
 }
 
 export interface DocumentSummary {
@@ -75,6 +77,9 @@ export function createApi(fetchImpl: Fetch = (...args) => fetch(...args)) {
       call<Sharing>('PUT', `/api/docs/${encodeURIComponent(doc)}/members`, { email, role }),
     setLinkAccess: (doc: string, linkAccess: LinkAccess) =>
       call<Sharing>('PUT', `/api/docs/${encodeURIComponent(doc)}/link-access`, { linkAccess }),
+    transferOwner: (doc: string, email: string) =>
+      call<Sharing>('PUT', `/api/docs/${encodeURIComponent(doc)}/owner`, { email }),
+    deleteDoc: (doc: string) => call<void>('DELETE', `/api/docs/${encodeURIComponent(doc)}`, {}),
   };
 }
 

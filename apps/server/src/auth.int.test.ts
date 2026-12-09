@@ -493,7 +493,7 @@ describe('roles and link access', () => {
     const alice = await signedIn(st, email());
     const doc = await newDoc(alice);
     const put = (body: unknown) => alice.json(`/api/docs/${doc}/members`, 'PUT', body);
-    expect((await put({ email: 'nobody@example.test', role: 'editor' })).status).toBe(404);
+    expect((await put({ email: 'not an email', role: 'editor' })).status).toBe(400); // unknown + invalid
     expect((await put({ email: 'x@example.test', role: 'owner' })).status).toBe(400);
     expect((await put({ email: 'x@example.test', role: 'editor', extra: 1 })).status).toBe(400);
     const me = (await alice.me()).user?.email as string;
@@ -712,5 +712,122 @@ describe('import a text file', () => {
     const doc = await newDoc(alice);
     const big = await alice.json(`/api/docs/${doc}/title`, 'PUT', { title: 'x'.repeat(20_000) });
     expect(big.status).toBe(413);
+  });
+});
+
+describe('document management', () => {
+  it('lets the owner delete a document: data gone, open sockets told and not reconnecting', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const bobEmail = email();
+    const bob = await signedIn(st, bobEmail);
+    const doc = await newDoc(alice);
+    await alice.json(`/api/docs/${doc}/members`, 'PUT', { email: bobEmail, role: 'editor' });
+    const a = await alice.join(st, doc);
+    a.send(ins(a.clientId, 1, ROOT_ID, 'x'));
+    await a.waitForSeen(1);
+    const b = await bob.join(st, doc);
+
+    expect((await bob.json(`/api/docs/${doc}`, 'DELETE', {})).status).toBe(404); // not owner
+    expect(
+      (await alice.json(`/api/docs/${doc}`, 'DELETE', {}, { Origin: 'https://evil.example' }))
+        .status,
+    ).toBe(403);
+    expect((await alice.json(`/api/docs/${doc}`, 'DELETE', {})).status).toBe(204);
+
+    for (const c of [a, b]) {
+      await c.waitFor(isError('DOC_DELETED'));
+      expect((await c.closed).code).toBe(1008);
+    }
+    for (const table of ['documents', 'operations', 'document_members']) {
+      const col = table === 'documents' ? 'id' : 'doc_id';
+      expect(
+        await count(st, `SELECT count(*)::int AS n FROM ${table} WHERE ${col} = $1`, [doc]),
+      ).toBe(0);
+    }
+    const list = (await (await alice.fetch('/api/docs')).json()) as { documents: { id: string }[] };
+    expect(list.documents.some((d) => d.id === doc)).toBe(false);
+  });
+
+  it('transfers ownership to a member; the old owner becomes an editor', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const bobEmail = email();
+    const bob = await signedIn(st, bobEmail);
+    const carolEmail = email();
+    await signedIn(st, carolEmail);
+    const doc = await newDoc(alice);
+    await alice.json(`/api/docs/${doc}/members`, 'PUT', { email: bobEmail, role: 'viewer' });
+    const aliceSocket = await alice.join(st, doc);
+
+    const put = (b: Browser, body: unknown) => b.json(`/api/docs/${doc}/owner`, 'PUT', body);
+    expect((await put(alice, { email: carolEmail })).status).toBe(404); // not a member
+    expect((await put(alice, { email: 'nobody@example.test' })).status).toBe(404);
+    expect((await put(bob, { email: bobEmail })).status).toBe(404); // bob is not the owner
+    const me = (await alice.me()).user?.email as string;
+    expect((await put(alice, { email: me })).status).toBe(400);
+    const r = await put(alice, { email: bobEmail });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as { members: { email: string; role: string }[] };
+    expect(body.members.map((m) => [m.email, m.role])).toEqual([
+      [bobEmail, 'owner'],
+      [me, 'editor'],
+    ]);
+    await aliceSocket.waitFor((m) => m.type === 'access' && m.role === 'editor');
+    // Bob now manages sharing; Alice no longer can.
+    expect((await bob.fetch(`/api/docs/${doc}/members`)).status).toBe(200);
+    expect((await alice.fetch(`/api/docs/${doc}/members`)).status).toBe(404);
+  });
+
+  it('invites someone who has not signed in yet; access is granted on first sign-in', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const doc = await newDoc(alice);
+    const newcomer = `New.Person-${randomUUID().slice(0, 6)}@Example.test`;
+    const r = await alice.json(`/api/docs/${doc}/members`, 'PUT', {
+      email: newcomer,
+      role: 'viewer',
+    });
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as { invites: unknown[] }).invites).toEqual([
+      { email: newcomer.toLowerCase(), role: 'viewer' },
+    ]);
+    // Changing the role of a pending invite.
+    await alice.json(`/api/docs/${doc}/members`, 'PUT', { email: newcomer, role: 'editor' });
+
+    const person = await signedIn(st, newcomer.toLowerCase());
+    const list = (await (await person.fetch('/api/docs')).json()) as {
+      documents: { id: string; role: string }[];
+    };
+    expect(list.documents.find((d) => d.id === doc)?.role).toBe('editor');
+    expect(roleOf(await person.join(st, doc))).toBe('editor');
+    const sharing = (await (await alice.fetch(`/api/docs/${doc}/members`)).json()) as {
+      invites: unknown[];
+      members: { role: string }[];
+    };
+    expect(sharing.invites).toEqual([]);
+    expect(sharing.members.map((m) => m.role)).toEqual(['owner', 'editor']);
+  });
+
+  it('cancels invites and caps them per document', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const doc = await newDoc(alice);
+    const put = (e: string, role: string | null) =>
+      alice.json(`/api/docs/${doc}/members`, 'PUT', { email: e, role });
+    await put('gone@example.test', 'viewer');
+    const cancelled = (await (await put('gone@example.test', null)).json()) as { invites: [] };
+    expect(cancelled.invites).toEqual([]);
+    // The cancelled person signs in later and gets nothing.
+    const gone = await signedIn(st, 'gone@example.test');
+    expect(roleOf(await gone.join(st, doc))).toBeUndefined();
+
+    await st.s.pool.query(
+      `INSERT INTO document_invites (doc_id, email, role)
+       SELECT $1, 'bulk' || g || '@example.test', 'viewer' FROM generate_series(1, 100) g`,
+      [doc],
+    );
+    expect((await put('one-more@example.test', 'viewer')).status).toBe(409);
+    expect((await put('bulk1@example.test', 'editor')).status).toBe(200); // existing invite
   });
 });

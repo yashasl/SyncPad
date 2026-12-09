@@ -38,6 +38,19 @@ export interface DocumentSummary {
 }
 
 export const MAX_TITLE_LENGTH = 200;
+export const MAX_INVITES_PER_DOC = 100;
+
+export interface Invite {
+  email: string;
+  role: 'editor' | 'viewer';
+}
+
+export class InviteLimitError extends Error {
+  constructor() {
+    super(`a document can have at most ${MAX_INVITES_PER_DOC} pending invitations`);
+    this.name = 'InviteLimitError';
+  }
+}
 
 export interface IdentityClaims {
   issuer: string;
@@ -88,6 +101,87 @@ export class Accounts {
     } catch (err) {
       if ((err as { code?: string }).code === '23505') throw new EmailInUseError();
       throw err;
+    }
+  }
+
+  /** Turns pending invitations for this (verified) email into memberships. */
+  async claimInvites(userId: string, email: string): Promise<number> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const added = await client.query(
+        `INSERT INTO document_members (doc_id, user_id, role)
+         SELECT doc_id, $1, role FROM document_invites WHERE email = lower($2)
+         ON CONFLICT (doc_id, user_id) DO NOTHING`,
+        [userId, email],
+      );
+      await client.query('DELETE FROM document_invites WHERE email = lower($1)', [email]);
+      await client.query('COMMIT');
+      return added.rowCount ?? 0;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async invites(docId: string): Promise<Invite[]> {
+    const { rows } = await this.pool.query<Invite>(
+      'SELECT email, role FROM document_invites WHERE doc_id = $1 ORDER BY created_at, email',
+      [docId],
+    );
+    return rows;
+  }
+
+  /** Creates, changes or (role null) removes a pending invitation. */
+  async setInvite(docId: string, email: string, role: 'editor' | 'viewer' | null): Promise<void> {
+    if (role === null) {
+      await this.pool.query(
+        'DELETE FROM document_invites WHERE doc_id = $1 AND email = lower($2)',
+        [docId, email],
+      );
+      return;
+    }
+    const { rows } = await this.pool.query<{ n: number; exists: boolean }>(
+      `SELECT count(*)::int AS n,
+              bool_or(email = lower($2)) AS exists
+         FROM document_invites WHERE doc_id = $1`,
+      [docId, email],
+    );
+    const r = rows[0];
+    if (r && !r.exists && r.n >= MAX_INVITES_PER_DOC) throw new InviteLimitError();
+    await this.pool.query(
+      `INSERT INTO document_invites (doc_id, email, role) VALUES ($1, lower($2), $3)
+       ON CONFLICT (doc_id, email) DO UPDATE SET role = EXCLUDED.role`,
+      [docId, email, role],
+    );
+  }
+
+  /** Deletes a document with its operations, members and invitations (FK cascades). */
+  async deleteDocument(docId: string): Promise<void> {
+    await this.pool.query('DELETE FROM documents WHERE id = $1', [docId]);
+  }
+
+  /** Makes an existing member the owner; the previous owner becomes an editor. */
+  async transferOwnership(docId: string, fromUserId: string, toUserId: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `UPDATE document_members SET role = 'owner' WHERE doc_id = $1 AND user_id = $2`,
+        [docId, toUserId],
+      );
+      await client.query(
+        `UPDATE document_members SET role = 'editor' WHERE doc_id = $1 AND user_id = $2`,
+        [docId, fromUserId],
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
   }
 

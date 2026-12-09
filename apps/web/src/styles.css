@@ -407,3 +407,14 @@ a.button {
   color: var(--fg);
   font: inherit;
 }
+
+.invite-pending .who em {
+  color: var(--muted);
+  font-style: normal;
+}
+
+button.danger {
+  margin-right: auto;
+  border-color: var(--bad);
+  color: var(--bad);
+}

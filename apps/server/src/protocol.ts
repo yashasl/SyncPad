@@ -18,6 +18,7 @@ export type ErrorCode =
   | 'DOC_FULL'
   | 'TOO_MANY_DOCS'
   | 'FORBIDDEN'
+  | 'DOC_DELETED'
   | 'SERVER_ERROR';
 
 export class ProtocolError extends Error {

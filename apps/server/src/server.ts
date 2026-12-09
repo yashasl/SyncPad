@@ -105,6 +105,7 @@ export function createSyncServer(
     reevaluate: (docId) => reevaluate(docId),
     closeSession,
     broadcastTitle,
+    closeDocument,
   });
 
   const http = createServer((req, res) => {
@@ -387,6 +388,13 @@ export function createSyncServer(
     conn.canRename = access.canRename;
     send(conn, { type: 'access', ...access });
     await sendHistory(conn, docId, since);
+  }
+
+  /** Closes every socket of a deleted document; marking them closing also stops queued ops. */
+  function closeDocument(docId: string): void {
+    for (const c of rooms.get(docId)?.conns ?? []) {
+      fail(c, 'DOC_DELETED', 'this document was deleted by its owner');
+    }
   }
 
   function broadcastTitle(docId: string, title: string): void {
