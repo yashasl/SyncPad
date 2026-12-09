@@ -9,12 +9,14 @@ library: every replica converges to the same text no matter in which order edits
 
 - **TypeScript** monorepo: `packages/crdt` (pure CRDT), `apps/server` (Node, `ws`, `pg`,
   no framework), `apps/web` (Vite + React, a plain `<textarea>`).
-- **Collaboration UX**: live cursors and selections with names, who-is-here chips, a "My
-  documents" page and editable titles for signed-in users.
+- **Collaboration UX**: live cursors and selections with names, who-is-here chips, comment
+  threads anchored to text, collaborative undo/redo (only your own edits), version history
+  with restore, export/import (.txt/.md), word count, and for signed-in users a searchable
+  "My documents" page, titles, sharing, ownership transfer, invitations and deletion.
 - **Fast on big documents**: the CRDT keeps its order in cached blocks, so a keystroke on a
   100 000-character document costs about 0.2 ms (`npm run bench`; it was about 22 ms).
-- **Postgres** stores every operation; a document is rebuilt from its history, so it
-  survives refreshes and restarts.
+- **Postgres** stores every operation (so every past version can be rebuilt) plus a snapshot
+  per document for fast loading; documents survive refreshes and restarts.
 - **Hardened by default**: strict protocol validation, Origin checks, rate and size limits,
   security headers, non-root read-only containers. Every control has a test
   ([SECURITY.md](SECURITY.md)).
@@ -193,9 +195,9 @@ See [PROGRESS.md](PROGRESS.md) for the full build log, decisions and verificatio
 
 ## Roadmap
 
-- Snapshots / history compaction.
+- Compacting very old history (snapshots already make loading fast; ops are kept for history).
 - More identity providers through Firebase (GitHub, Microsoft) and enterprise SSO.
-- Ownership transfer and pending invites for people who have not signed in yet.
+- Offline mode (keep editing without a connection, saved in the browser).
 - Rich text.
 - Horizontal scaling (shared pub/sub, e.g. Redis) and hosting with continuous deployment.
 - Load testing.

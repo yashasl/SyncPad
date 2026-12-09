@@ -4,6 +4,7 @@ import { errorFields, jsonLogger as log } from './logger.js';
 import { migrate } from './migrate.js';
 import { createSyncServer, type SyncServer } from './server.js';
 import { Accounts } from './accounts.js';
+import { Comments } from './comments.js';
 import { History } from './history.js';
 import { Snapshots } from './snapshots.js';
 import { Store } from './store.js';
@@ -73,6 +74,7 @@ async function main(): Promise<void> {
     new Accounts(pool),
     snapshots,
     new History(pool, snapshots),
+    new Comments(pool),
     log,
   );
   server.http.listen(config.port, () => {

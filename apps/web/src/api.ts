@@ -13,7 +13,7 @@ export interface FirebaseWebConfig {
 export interface Me {
   authEnabled: boolean;
   firebase: FirebaseWebConfig | null;
-  user: { email: string; name: string | null } | null;
+  user: { id: string; email: string; name: string | null } | null;
 }
 
 export interface Sharing {
@@ -43,6 +43,27 @@ export interface Version {
   seq: number;
   at: string;
   ops: number;
+}
+
+export interface Anchor {
+  c: string;
+  n: number;
+}
+
+export interface CommentView {
+  id: string;
+  authorId: string | null;
+  author: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface Thread extends CommentView {
+  start: Anchor;
+  end: Anchor;
+  quote: string;
+  resolved: boolean;
+  replies: CommentView[];
 }
 
 export class ApiError extends Error {
@@ -97,6 +118,28 @@ export function createApi(fetchImpl: Fetch = (...args) => fetch(...args)) {
       ),
     restore: (doc: string, seq: number) =>
       call<{ ops: number }>('POST', `/api/docs/${encodeURIComponent(doc)}/restore`, { seq }),
+    comments: (doc: string) =>
+      call<{ threads: Thread[] }>('GET', `/api/docs/${encodeURIComponent(doc)}/comments`),
+    addComment: (doc: string, c: { body: string; start: Anchor; end: Anchor; quote: string }) =>
+      call<{ id: string }>('POST', `/api/docs/${encodeURIComponent(doc)}/comments`, c),
+    reply: (doc: string, thread: string, body: string) =>
+      call<{ id: string }>(
+        'POST',
+        `/api/docs/${encodeURIComponent(doc)}/comments/${encodeURIComponent(thread)}/replies`,
+        { body },
+      ),
+    resolveThread: (doc: string, thread: string, resolved: boolean) =>
+      call<{ resolved: boolean }>(
+        'PUT',
+        `/api/docs/${encodeURIComponent(doc)}/comments/${encodeURIComponent(thread)}`,
+        { resolved },
+      ),
+    deleteComment: (doc: string, id: string) =>
+      call<void>(
+        'DELETE',
+        `/api/docs/${encodeURIComponent(doc)}/comments/${encodeURIComponent(id)}`,
+        {},
+      ),
     listDocs: () => call<{ documents: DocumentSummary[] }>('GET', '/api/docs'),
     setTitle: (doc: string, title: string) =>
       call<{ title: string }>('PUT', `/api/docs/${encodeURIComponent(doc)}/title`, { title }),

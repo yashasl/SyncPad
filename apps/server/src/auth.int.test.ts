@@ -1008,3 +1008,178 @@ describe('version history', () => {
     expect((await post({ seq: 0 })).status).toBe(200); // restoring the empty start is allowed
   });
 });
+
+describe('comments', () => {
+  interface Thread {
+    id: string;
+    author: string;
+    body: string;
+    start: { c: string; n: number };
+    end: { c: string; n: number };
+    quote: string;
+    resolved: boolean;
+    replies: { id: string; author: string; body: string }[];
+  }
+  const threadsOf = async (b: Browser, doc: string) => {
+    const r = await b.fetch(`/api/docs/${doc}/comments`);
+    return { status: r.status, threads: ((await r.json()) as { threads?: Thread[] }).threads };
+  };
+
+  /** A private doc with "hello world" typed by Alice; returns the op ids of the text. */
+  async function setup(st: Stack) {
+    const aliceEmail = `alice.${randomUUID().slice(0, 6)}@example.test`;
+    const alice = await signedIn(st, aliceEmail);
+    const doc = await newDoc(alice);
+    const c = await alice.join(st, doc);
+    const r = new Rga(c.clientId);
+    const ops = [...'hello world'].map((ch, i) => r.localInsert(i, ch));
+    for (const op of ops) c.send(op);
+    await c.waitForSeen(ops.length);
+    return { alice, aliceEmail, doc, c, r, ids: ops.map((o) => o.id) };
+  }
+
+  it('creates threads and replies, pushes changes live, and keeps anchors valid after edits', async () => {
+    const st = await stack();
+    const { alice, aliceEmail, doc, c, r, ids } = await setup(st);
+    const post = await alice.json(`/api/docs/${doc}/comments`, 'POST', {
+      body: '  Is "world" right?\nCheck it. ',
+      start: ids[5], // the character before "world" (the space)
+      end: ids[10], // the last "d"
+      quote: 'world',
+    });
+    expect(post.status).toBe(201);
+    const { id } = (await post.json()) as { id: string };
+    await c.waitFor((m) => m.type === 'comments-changed');
+
+    const reply = await alice.json(`/api/docs/${doc}/comments/${id}/replies`, 'POST', {
+      body: 'Yes 👍',
+    });
+    expect(reply.status).toBe(201);
+    const { threads } = await threadsOf(alice, doc);
+    expect(threads).toHaveLength(1);
+    expect(threads?.[0]).toMatchObject({
+      id,
+      author: aliceEmail.split('@')[0],
+      body: 'Is "world" right?\nCheck it.',
+      start: ids[5],
+      end: ids[10],
+      quote: 'world',
+      resolved: false,
+      replies: [{ body: 'Yes 👍' }],
+    });
+    // Text inserted before the comment does not detach it: the anchors are character ids.
+    c.send(r.localInsert(0, '>'));
+    await c.waitForSeen(12);
+    expect(r.visibleCountThrough(ids[5]!)).toBe(7);
+    expect(r.visibleCountThrough(ids[10]!)).toBe(12);
+    expect(r.text().slice(7, 12)).toBe('world');
+
+    expect(
+      (await alice.json(`/api/docs/${doc}/comments/${id}`, 'PUT', { resolved: true })).status,
+    ).toBe(200);
+    expect((await threadsOf(alice, doc)).threads?.[0]?.resolved).toBe(true);
+    expect((await alice.json(`/api/docs/${doc}/comments/${id}`, 'DELETE', {})).status).toBe(204);
+    expect((await threadsOf(alice, doc)).threads).toEqual([]);
+    expect(
+      await count(st, 'SELECT count(*)::int AS n FROM comments WHERE doc_id = $1', [doc]),
+    ).toBe(0);
+  });
+
+  it('enforces who may read, write, resolve and delete', async () => {
+    const st = await stack();
+    const { alice, doc, ids } = await setup(st);
+    const viewerEmail = email();
+    const editorEmail = email();
+    const viewer = await signedIn(st, viewerEmail);
+    const editor = await signedIn(st, editorEmail);
+    const stranger = await signedIn(st, email());
+    await alice.json(`/api/docs/${doc}/members`, 'PUT', { email: viewerEmail, role: 'viewer' });
+    await alice.json(`/api/docs/${doc}/members`, 'PUT', { email: editorEmail, role: 'editor' });
+    const anchor = { start: ids[0], end: ids[4], quote: 'hello' };
+
+    // A viewer may comment; a stranger and an anonymous user may not even see comments.
+    const v = await viewer.json(`/api/docs/${doc}/comments`, 'POST', { body: 'nice', ...anchor });
+    expect(v.status).toBe(201);
+    const { id } = (await v.json()) as { id: string };
+    expect((await threadsOf(stranger, doc)).status).toBe(404);
+    expect(
+      (await stranger.json(`/api/docs/${doc}/comments`, 'POST', { body: 'x', ...anchor })).status,
+    ).toBe(404);
+    expect(
+      (
+        await new Browser(st.base).json(`/api/docs/${doc}/comments`, 'POST', {
+          body: 'x',
+          ...anchor,
+        })
+      ).status,
+    ).toBe(401);
+    // With view link access, anonymous users can read comments but not write.
+    await alice.json(`/api/docs/${doc}/link-access`, 'PUT', { linkAccess: 'view' });
+    expect((await threadsOf(new Browser(st.base), doc)).status).toBe(200);
+
+    // Resolve: the author or an editor; a stranger cannot.
+    const other = await signedIn(st, email());
+    await alice.json(`/api/docs/${doc}/members`, 'PUT', {
+      email: (await other.me()).user?.email,
+      role: 'viewer',
+    });
+    expect(
+      (await other.json(`/api/docs/${doc}/comments/${id}`, 'PUT', { resolved: true })).status,
+    ).toBe(403);
+    expect(
+      (await editor.json(`/api/docs/${doc}/comments/${id}`, 'PUT', { resolved: true })).status,
+    ).toBe(200);
+    expect(
+      (await viewer.json(`/api/docs/${doc}/comments/${id}`, 'PUT', { resolved: false })).status,
+    ).toBe(200);
+    // Delete: the author or the owner; an editor who is not the author cannot.
+    expect((await editor.json(`/api/docs/${doc}/comments/${id}`, 'DELETE', {})).status).toBe(403);
+    expect((await alice.json(`/api/docs/${doc}/comments/${id}`, 'DELETE', {})).status).toBe(204);
+  });
+
+  it('validates comments and requires CSRF protection', async () => {
+    const st = await stack();
+    const { alice, doc, ids } = await setup(st);
+    const post = (body: unknown, headers?: Record<string, string>) =>
+      alice.json(`/api/docs/${doc}/comments`, 'POST', body, headers);
+    const ok = { body: 'ok', start: ids[0], end: ids[1], quote: 'he' };
+    expect((await post({ ...ok, body: '   ' })).status).toBe(400);
+    expect((await post({ ...ok, body: 'x'.repeat(2001) })).status).toBe(400);
+    expect((await post({ ...ok, body: 'bad\u0000char' })).status).toBe(400);
+    expect((await post({ ...ok, start: { c: 'ghost', n: 9 } })).status).toBe(400); // not in doc
+    expect((await post({ ...ok, start: { c: 'x', n: 0 } })).status).toBe(400);
+    expect((await post({ ...ok, quote: 'q'.repeat(201) })).status).toBe(400);
+    expect((await post({ ...ok, extra: 1 })).status).toBe(400);
+    expect((await post(ok, { Origin: 'https://evil.example' })).status).toBe(403);
+    expect((await post({ ...ok, start: { c: '', n: 0 } })).status).toBe(201); // ROOT is fine
+    const missing = randomUUID();
+    expect(
+      (await alice.json(`/api/docs/${doc}/comments/${missing}/replies`, 'POST', { body: 'x' }))
+        .status,
+    ).toBe(404);
+    expect((await alice.json(`/api/docs/${doc}/comments/not-a-uuid`, 'DELETE', {})).status).toBe(
+      404,
+    );
+  });
+
+  it('caps threads per document and deletes comments with the document', async () => {
+    const st = await stack();
+    const { alice, doc, ids } = await setup(st);
+    await st.s.pool.query(
+      `INSERT INTO comments (doc_id, author_name, body, anchor_start, anchor_end, quote)
+       SELECT $1, 'bulk', 'x', '{"c":"","n":0}', '{"c":"","n":0}', '' FROM generate_series(1, 500)`,
+      [doc],
+    );
+    const r = await alice.json(`/api/docs/${doc}/comments`, 'POST', {
+      body: 'one more',
+      start: ids[0],
+      end: ids[1],
+      quote: 'h',
+    });
+    expect(r.status).toBe(409);
+    await alice.json(`/api/docs/${doc}`, 'DELETE', {});
+    expect(
+      await count(st, 'SELECT count(*)::int AS n FROM comments WHERE doc_id = $1', [doc]),
+    ).toBe(0);
+  });
+});

@@ -2,13 +2,14 @@ import { STATUS_CODES, createServer, type IncomingMessage, type Server } from 'n
 import type { Duplex } from 'node:stream';
 import { applyTextChange, diffText, type Id, type Op } from '@syncpad/crdt';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import { canEdit, type Access, type Accounts, type Role } from './accounts.js';
+import { canEdit, displayNameOf, type Access, type Accounts, type Role } from './accounts.js';
 import { SESSION_COOKIE, createApi, parseCookies } from './api.js';
 import { FirebaseTokenVerifier } from './firebase.js';
 import type { Config } from './config.js';
 import { ConnectionCounter, SlidingWindowCounter, TokenBucket } from './limits.js';
 import { errorFields, type Logger } from './logger.js';
 import { ProtocolError, isUuid, parseClientMessage, type ErrorCode } from './protocol.js';
+import type { Comments } from './comments.js';
 import type { History } from './history.js';
 import type { Snapshots } from './snapshots.js';
 import type { StoredOp, Store } from './store.js';
@@ -16,14 +17,6 @@ import type { StoredOp, Store } from './store.js';
 export const MAX_PAYLOAD_BYTES = 16 * 1024;
 const CURSORS_PER_SECOND = 20;
 const CURSOR_BURST = 40;
-const MAX_NAME_LENGTH = 60;
-
-/** Name shown to collaborators: the account name, the email's local part, or "Anonymous". */
-export function displayNameOf(user: { name: string | null; email: string } | null): string {
-  if (!user) return 'Anonymous';
-  const name = (user.name?.trim() || user.email.split('@')[0] || 'User').slice(0, MAX_NAME_LENGTH);
-  return name;
-}
 const HOUR_MS = 60 * 60 * 1000;
 
 interface Conn {
@@ -87,12 +80,14 @@ export function createSyncServer(
   accounts: Accounts,
   snapshots: Snapshots,
   history: History,
+  comments: Comments,
   log: Logger,
 ): SyncServer {
   const ipConns = new ConnectionCounter(config.maxConnectionsPerIp);
   const docConns = new ConnectionCounter(config.maxConnectionsPerDoc);
   const newDocs = new SlidingWindowCounter(config.maxNewDocsPerIpPerHour, HOUR_MS);
   const logins = new SlidingWindowCounter(config.maxLoginsPerIpPer10Min, 10 * 60 * 1000);
+  const commentWrites = new SlidingWindowCounter(60, 10 * 60 * 1000); // per user
   const firebase = config.firebase ? new FirebaseTokenVerifier(config.firebase) : null;
   const rooms = new Map<string, Room>();
   const conns = new Set<Conn>();
@@ -115,6 +110,11 @@ export function createSyncServer(
     refreshSnapshot: (docId) => snapshots.refresh(docId),
     history,
     restore,
+    comments,
+    commentWrites,
+    commentsChanged: (docId) => {
+      for (const c of rooms.get(docId)?.conns ?? []) send(c, { type: 'comments-changed' });
+    },
   });
 
   const http = createServer((req, res) => {
@@ -567,6 +567,7 @@ export function createSyncServer(
     () => {
       newDocs.prune();
       logins.prune();
+      commentWrites.prune();
       accounts.deleteExpiredSessions().catch((err: unknown) => {
         log.warn('session cleanup failed', errorFields(err));
       });

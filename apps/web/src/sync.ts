@@ -48,6 +48,8 @@ export interface SyncState {
   /** Whether undo / redo of this user's own edits is possible. */
   canUndo: boolean;
   canRedo: boolean;
+  /** Increases whenever the server says the document's comments changed (refetch). */
+  commentsVersion: number;
 }
 
 /** The subset of the browser WebSocket API used here. */
@@ -88,7 +90,8 @@ type ServerMessage =
   | { type: 'peers'; peers: WirePeer[] }
   | ({ type: 'peer' } & WirePeer)
   | { type: 'leave'; clientId: string }
-  | { type: 'snapshot'; seq: number; state: RgaSnapshot };
+  | { type: 'snapshot'; seq: number; state: RgaSnapshot }
+  | { type: 'comments-changed' };
 
 interface WirePeer {
   clientId: string;
@@ -141,6 +144,7 @@ export class SyncClient {
   private readonly undoStack: UndoEntry[][] = [];
   private readonly redoStack: UndoEntry[][] = [];
   private lastEditAt = -Infinity;
+  private commentsVersion = 0;
 
   constructor(options: SyncClientOptions) {
     this.opts = {
@@ -197,6 +201,29 @@ export class SyncClient {
    * Shares this user's caret/selection with collaborators. Sent as the ids of the characters
    * before start and end, so it stays on the same characters while others type; throttled.
    */
+  /** Anchors for a comment on `selection`: the ids before its ends, plus the quoted text. */
+  anchorsFor(selection: Selection): { start: Id; end: Id; quote: string } {
+    const from = Math.min(selection.start, selection.end);
+    const to = Math.max(selection.start, selection.end);
+    const anchor = (index: number): Id =>
+      index <= 0 ? ROOT : (this.rga.visibleIdAt(index - 1) ?? ROOT);
+    return {
+      start: anchor(from),
+      end: anchor(to),
+      quote: [...this.rga.text().slice(from, to)].slice(0, 200).join(''),
+    };
+  }
+
+  /** Where anchored text is now (UTF-16 offsets), or null if an anchor is not known here. */
+  rangeOf(start: Id, end: Id): Selection | null {
+    try {
+      return { start: this.rga.visibleCountThrough(start), end: this.rga.visibleCountThrough(end) };
+    } catch (err) {
+      if (err instanceof CrdtError) return null;
+      throw err;
+    }
+  }
+
   cursorMoved(selection: Selection): void {
     const anchor = (index: number): Id =>
       index <= 0 ? ROOT : (this.rga.visibleIdAt(index - 1) ?? ROOT);
@@ -387,6 +414,11 @@ export class SyncClient {
     } catch {
       return;
     }
+    if (msg.type === 'comments-changed') {
+      this.commentsVersion++;
+      this.emit();
+      return;
+    }
     if (msg.type === 'snapshot') {
       this.loadSnapshot(msg.seq, msg.state);
       return;
@@ -508,6 +540,7 @@ export class SyncClient {
       peers: this.resolvedPeers(),
       canUndo: this.undoStack.length > 0 && this.role !== 'viewer',
       canRedo: this.redoStack.length > 0 && this.role !== 'viewer',
+      commentsVersion: this.commentsVersion,
     });
   }
 }

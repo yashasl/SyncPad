@@ -5,16 +5,18 @@ import {
   EmailInUseError,
   InviteLimitError,
   canEdit,
+  displayNameOf,
   MAX_TITLE_LENGTH,
   SESSION_TTL_MS,
   type Session,
 } from './accounts.js';
 import { TokenError, type FirebaseTokenVerifier } from './firebase.js';
+import { Comments, MAX_COMMENT_LENGTH, MAX_QUOTE_LENGTH, ThreadLimitError } from './comments.js';
 import type { History } from './history.js';
 import type { Config } from './config.js';
 import type { SlidingWindowCounter } from './limits.js';
 import { errorFields, type Logger } from './logger.js';
-import { isUuid } from './protocol.js';
+import { ProtocolError, anchorId, isUuid } from './protocol.js';
 
 export const SESSION_COOKIE = 'syncpad_session';
 const MAX_BODY_BYTES = 16 * 1024;
@@ -74,6 +76,11 @@ export interface ApiDeps {
   history: History;
   /** Restores a past version as new edits (see server.ts). */
   restore(docId: string, seq: number): Promise<{ status: 'ok' | 'doc-full'; ops: number }>;
+  comments: Comments;
+  /** Per-user limit on comment writes. */
+  commentWrites: SlidingWindowCounter;
+  /** Tells open sockets that the document's comments changed (clients refetch). */
+  commentsChanged(docId: string): void;
 }
 
 /** Small JSON API on plain node:http. Returns false if the path is not under /api/. */
@@ -119,6 +126,21 @@ export function createApi(deps: ApiDeps) {
     const type = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
     if (type !== 'application/json')
       throw new HttpError(415, 'content-type must be application/json');
+  }
+
+  /** Trimmed comment text, 1 to MAX_COMMENT_LENGTH characters; newlines and tabs allowed. */
+  function parseCommentBody(value: unknown): string {
+    if (typeof value !== 'string') throw new HttpError(400, 'body must be a string');
+    const text = value.trim();
+    const chars = [...text];
+    if (chars.length < 1 || chars.length > MAX_COMMENT_LENGTH) {
+      throw new HttpError(400, `body must be 1-${MAX_COMMENT_LENGTH} characters`);
+    }
+    if (chars.some((ch) => ch !== '\n' && ch !== '\t' && isControl(ch))) {
+      throw new HttpError(400, 'body must not contain control characters');
+    }
+    if (hasLoneSurrogate(text)) throw new HttpError(400, 'body is not valid Unicode');
+    return text;
   }
 
   /** Trimmed title; at most MAX_TITLE_LENGTH code points and no control characters. */
@@ -196,7 +218,7 @@ export function createApi(deps: ApiDeps) {
         firebase: fb
           ? { apiKey: fb.apiKey, authDomain: fb.authDomain, projectId: fb.projectId }
           : null,
-        user: s ? { email: s.user.email, name: s.user.name } : null,
+        user: s ? { id: s.user.id, email: s.user.email, name: s.user.name } : null,
       });
     }
 
@@ -333,6 +355,104 @@ export function createApi(deps: ApiDeps) {
       const seq = Number(hv[2]);
       if (seq > last) throw new HttpError(404, 'no such version');
       return send(res, 200, { seq, text: (await deps.history.replicaAt(docId, seq)).text() });
+    }
+
+    // Comments: anyone with access may read; signed-in users with access may write.
+    const cm = /^\/api\/docs\/([^/]+)\/comments(?:\/([^/]+)(\/replies)?)?$/.exec(pathname);
+    if (cm) {
+      const docId = (cm[1] as string).toLowerCase();
+      const commentId = cm[2];
+      if (!isUuid(docId) || (commentId !== undefined && !isUuid(commentId))) {
+        throw new HttpError(404, 'not found');
+      }
+      if (method !== 'GET') checkCsrf(req);
+      const body = method === 'GET' ? {} : await readJson(req);
+      const s = await sessionOf(req);
+      if (method !== 'GET' && !s) throw new HttpError(401, 'sign in required');
+      const access = await accounts.accessFor(docId, s?.sessionId ?? null);
+      if (!access) throw new HttpError(404, 'document not found');
+
+      if (method === 'GET' && commentId === undefined) {
+        return send(res, 200, { threads: await deps.comments.threads(docId) });
+      }
+      const user = (s as Session).user;
+      const author = { id: user.id, name: displayNameOf(user) };
+      const writeLimit = () => {
+        if (!deps.commentWrites.allowed(user.id)) throw new HttpError(429, 'too many comments');
+        deps.commentWrites.record(user.id);
+      };
+
+      if (method === 'POST' && commentId === undefined) {
+        exactKeys(body, ['body', 'start', 'end', 'quote']);
+        const text = parseCommentBody(body.body);
+        let start, end;
+        try {
+          start = anchorId(body.start, 'start');
+          end = anchorId(body.end, 'end');
+        } catch (err) {
+          if (err instanceof ProtocolError) throw new HttpError(400, err.message);
+          throw err;
+        }
+        if (typeof body.quote !== 'string' || [...body.quote].length > MAX_QUOTE_LENGTH) {
+          throw new HttpError(
+            400,
+            `quote must be a string of at most ${MAX_QUOTE_LENGTH} characters`,
+          );
+        }
+        if (
+          !(await deps.comments.anchorExists(docId, start)) ||
+          !(await deps.comments.anchorExists(docId, end))
+        ) {
+          throw new HttpError(400, 'the commented text does not exist in this document');
+        }
+        writeLimit();
+        let id;
+        try {
+          id = await deps.comments.createThread(docId, author, text, start, end, body.quote);
+        } catch (err) {
+          if (err instanceof ThreadLimitError) throw new HttpError(409, err.message);
+          throw err;
+        }
+        deps.commentsChanged(docId);
+        return send(res, 201, { id });
+      }
+
+      if (commentId !== undefined && cm[3] !== undefined && method === 'POST') {
+        exactKeys(body, ['body']);
+        const text = parseCommentBody(body.body);
+        if (!(await deps.comments.thread(docId, commentId)))
+          throw new HttpError(404, 'thread not found');
+        writeLimit();
+        const id = await deps.comments.reply(docId, commentId, author, text);
+        deps.commentsChanged(docId);
+        return send(res, 201, { id });
+      }
+
+      if (commentId !== undefined && cm[3] === undefined && method === 'PUT') {
+        exactKeys(body, ['resolved']);
+        if (typeof body.resolved !== 'boolean')
+          throw new HttpError(400, 'resolved must be a boolean');
+        const thread = await deps.comments.thread(docId, commentId);
+        if (!thread) throw new HttpError(404, 'thread not found');
+        if (thread.authorId !== user.id && !canEdit(access.role)) {
+          throw new HttpError(403, 'only the author or an editor can resolve this thread');
+        }
+        await deps.comments.setResolved(docId, commentId, body.resolved);
+        deps.commentsChanged(docId);
+        return send(res, 200, { resolved: body.resolved });
+      }
+
+      if (commentId !== undefined && cm[3] === undefined && method === 'DELETE') {
+        const comment = await deps.comments.comment(docId, commentId);
+        if (!comment) throw new HttpError(404, 'comment not found');
+        if (comment.authorId !== user.id && access.role !== 'owner') {
+          throw new HttpError(403, 'only the author or the owner can delete this comment');
+        }
+        await deps.comments.remove(docId, commentId);
+        deps.commentsChanged(docId);
+        return send(res, 204, undefined);
+      }
+      throw new HttpError(404, 'not found');
     }
 
     const rv = /^\/api\/docs\/([^/]+)\/restore$/.exec(pathname);
