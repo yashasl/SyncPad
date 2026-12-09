@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Api, DocumentSummary, Me } from './api.js';
+import type { Api, DocumentSummary, Me, SearchResult } from './api.js';
 import { MAX_IMPORT_CHARACTERS, titleFromFileName } from './files.js';
 import { matchesTitle } from './stats.js';
 
@@ -37,6 +37,8 @@ export function DocumentList({ api, account }: Props) {
   const [docs, setDocs] = useState<DocumentSummary[] | null>(null);
   const [query, setQuery] = useState('');
   const [importing, setImporting] = useState(false);
+  const [results, setResults] = useState<SearchResult[] | null>(null);
+  const searching = query.trim().length >= 2;
   const fileInput = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,6 +49,22 @@ export function DocumentList({ api, account }: Props) {
       (err: Error) => setError(err.message),
     );
   }, [api]);
+
+  // Full-text search (titles and document text) once the query has 2+ characters.
+  useEffect(() => {
+    if (!searching) {
+      setResults(null);
+      return;
+    }
+    const q = query.trim();
+    const timer = setTimeout(() => {
+      api.search(q).then(
+        (r) => setResults(r.results),
+        (err: Error) => setError(err.message),
+      );
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [api, query, searching]);
 
   async function importFile(file: File) {
     setError(null);
@@ -103,8 +121,8 @@ export function DocumentList({ api, account }: Props) {
         <input
           type="search"
           className="search"
-          placeholder="Filter by title"
-          aria-label="Filter documents by title"
+          placeholder="Search titles and text"
+          aria-label="Search my documents"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -118,10 +136,27 @@ export function DocumentList({ api, account }: Props) {
       {docs?.length === 0 && (
         <p className="note">No documents yet. Create one with “New private doc”.</p>
       )}
-      {docs && docs.length > 0 && !docs.some((d) => matchesTitle(d.title, query)) && (
+      {searching && results !== null && (
+        <>
+          {results.length === 0 && <p className="note">Nothing found for “{query.trim()}”.</p>}
+          <ul className="doc-list">
+            {results.map((d) => (
+              <li key={d.id}>
+                <a href={`/?doc=${encodeURIComponent(d.id)}`} className={d.title ? '' : 'untitled'}>
+                  {d.title || 'Untitled'}
+                </a>
+                <span className="role">{ROLE_LABEL[d.role]}</span>
+                <time dateTime={d.updatedAt}>{relativeTime(d.updatedAt)}</time>
+                {d.snippet !== null && <p className="snippet">…{d.snippet}…</p>}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {!searching && docs && docs.length > 0 && !docs.some((d) => matchesTitle(d.title, query)) && (
         <p className="note">No documents match “{query}”.</p>
       )}
-      {docs && docs.length > 0 && (
+      {!searching && docs && docs.length > 0 && (
         <ul className="doc-list">
           {docs
             .filter((d) => matchesTitle(d.title, query))

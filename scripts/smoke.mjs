@@ -55,6 +55,11 @@ class Client {
     this.ws.on('message', (data) => {
       const msg = JSON.parse(data.toString());
       if (msg.type === 'error') throw new Error(`server error ${msg.code}: ${msg.message}`);
+      if (msg.type === 'snapshot') {
+        this.rga = Rga.fromSnapshot(this.id, msg.state);
+        this.lastSeq = msg.seq;
+        return;
+      }
       if (msg.type === 'peers') {
         for (const p of msg.peers) this.peers.set(p.clientId, p);
         return;

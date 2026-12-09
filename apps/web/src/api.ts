@@ -31,6 +31,14 @@ export interface DocumentSummary {
   createdAt: string;
 }
 
+export interface SearchResult {
+  id: string;
+  title: string;
+  role: Role;
+  updatedAt: string;
+  snippet: string | null;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -69,6 +77,8 @@ export function createApi(fetchImpl: Fetch = (...args) => fetch(...args)) {
     createDoc: () => call<{ id: string }>('POST', '/api/docs', {}),
     importDoc: (title: string, text: string) =>
       call<{ id: string; characters: number }>('POST', '/api/import', { title, text }),
+    search: (q: string) =>
+      call<{ results: SearchResult[] }>('GET', `/api/search?q=${encodeURIComponent(q)}`),
     listDocs: () => call<{ documents: DocumentSummary[] }>('GET', '/api/docs'),
     setTitle: (doc: string, title: string) =>
       call<{ title: string }>('PUT', `/api/docs/${encodeURIComponent(doc)}/title`, { title }),

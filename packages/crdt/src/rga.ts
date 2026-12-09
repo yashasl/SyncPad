@@ -151,6 +151,18 @@ function validate(op: Op): void {
   }
 }
 
+/**
+ * A serialized replica: every character (including tombstones) in document order. Loading it
+ * is one pass instead of replaying every op. Pending (unapplied) ops are not included.
+ */
+export interface RgaSnapshot {
+  v: 1;
+  /** Distinct client ids; nodes refer to them by index. */
+  clients: string[];
+  /** [client index, counter, character, deleted (0 | 1)] in document order. */
+  nodes: [number, number, string, 0 | 1][];
+}
+
 export interface RgaOptions {
   /** Maximum number of buffered ops (default MAX_PENDING). */
   maxPending?: number;
@@ -329,6 +341,73 @@ export class Rga {
       }
     }
     return count;
+  }
+
+  /** Serializes the applied state (see RgaSnapshot). */
+  toSnapshot(): RgaSnapshot {
+    const clients: string[] = [];
+    const index = new Map<string, number>();
+    const nodes: RgaSnapshot['nodes'] = [];
+    for (const b of this.blocks) {
+      for (const node of b.nodes) {
+        let ci = index.get(node.id.c);
+        if (ci === undefined) {
+          ci = clients.length;
+          clients.push(node.id.c);
+          index.set(node.id.c, ci);
+        }
+        nodes.push([ci, node.id.n, node.ch, node.deleted ? 1 : 0]);
+      }
+    }
+    return { v: 1, clients, nodes };
+  }
+
+  /**
+   * Rebuilds a replica from a snapshot. Order and ids are all that later inserts need (the
+   * linear insertion rule compares ids along the order), so no parent pointers are stored.
+   * @throws CrdtError('INVALID_OP') for a malformed snapshot.
+   */
+  static fromSnapshot(clientId: string, snapshot: RgaSnapshot, options: RgaOptions = {}): Rga {
+    const bad = (why: string): never => {
+      throw new CrdtError('INVALID_OP', `invalid snapshot: ${why}`);
+    };
+    if (typeof snapshot !== 'object' || snapshot === null || snapshot.v !== 1) bad('version');
+    const { clients, nodes } = snapshot;
+    if (!Array.isArray(clients) || !Array.isArray(nodes)) bad('shape');
+    for (const c of clients) {
+      if (typeof c !== 'string' || c === '') bad('client id');
+    }
+    const r = new Rga(clientId, options);
+    const block = (): Block => ({ nodes: [], visible: 0, text: null });
+    r.blocks.length = 0;
+    let current = block();
+    for (const entry of nodes) {
+      if (!Array.isArray(entry) || entry.length !== 4) bad('node shape');
+      const [ci, n, ch, deleted] = entry;
+      const c = clients[ci];
+      if (!Number.isInteger(ci) || c === undefined) bad('client index');
+      if (!isCounter(n) || n < 1 || n > MAX_N) bad('counter');
+      if (!isCharacter(ch)) bad('character');
+      if (deleted !== 0 && deleted !== 1) bad('deleted flag');
+      const id: Id = { c: c as string, n };
+      const k = key(id);
+      if (r.nodes.has(k)) bad(`duplicate id ${k}`);
+      if (current.nodes.length >= BLOCK_SIZE) {
+        r.blocks.push(current);
+        current = block();
+      }
+      const node: Node = { id, ch, deleted: deleted === 1, block: current };
+      current.nodes.push(node);
+      r.nodes.set(k, node);
+      if (!node.deleted) {
+        current.visible += ch.length;
+        r.visibleTotal += ch.length;
+      }
+      if (n > r.clockValue) r.clockValue = n;
+    }
+    r.blocks.push(current);
+    r.textCache = null;
+    return r;
   }
 
   /** Applies op if its dependency exists; never buffers. */

@@ -418,3 +418,13 @@ button.danger {
   border-color: var(--bad);
   color: var(--bad);
 }
+
+.snippet {
+  flex-basis: 100%;
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

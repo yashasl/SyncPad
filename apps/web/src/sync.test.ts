@@ -1,4 +1,4 @@
-import { ROOT, Rga, type Op } from '@syncpad/crdt';
+import { ROOT, Rga, type Op, type RgaSnapshot } from '@syncpad/crdt';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { SyncClient, diffText, type SocketLike, type SyncState } from './sync.js';
 
@@ -481,5 +481,39 @@ describe('presence', () => {
     });
     last().drop();
     expect(state().peers).toEqual([]);
+  });
+});
+
+describe('snapshots', () => {
+  function snapshotOf(text: string): { seq: number; state: RgaSnapshot; ops: Op[] } {
+    const r = new Rga(OTHER);
+    const ops = [...text].map((ch, i) => r.localInsert(i, ch));
+    return { seq: ops.length, state: r.toSnapshot(), ops };
+  }
+
+  it('starts from a snapshot and continues with later ops', () => {
+    last().open();
+    const { seq, state: snap } = snapshotOf('hello');
+    last().receive({ type: 'snapshot', seq, state: snap });
+    expect(state()).toMatchObject({ text: 'hello' });
+    expect(client.lastSeq).toBe(5);
+    const r = Rga.fromSnapshot(OTHER, snap);
+    last().receive({ type: 'history', ops: [{ seq: 6, op: r.localInsert(5, '!') }], done: true });
+    expect(state().text).toBe('hello!');
+    expect(client.lastSeq).toBe(6);
+  });
+
+  it('keeps edits typed before the first sync', () => {
+    client.localChange('hi', { start: 2, end: 2 }); // still connecting
+    last().open();
+    const { seq, state: snap } = snapshotOf('abc');
+    last().receive({ type: 'snapshot', seq, state: snap });
+    // Same result as applying the unsent ops on top of the snapshot.
+    const expected = Rga.fromSnapshot('check', snap);
+    for (const op of opsSent(last())) expected.apply(op);
+    expect(state().text).toBe(expected.text());
+    expect(state().text).toContain('hi');
+    expect(state().text).toContain('abc');
+    expect(client.pending).toBe(2);
   });
 });

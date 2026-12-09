@@ -540,3 +540,63 @@ describe('presence and cursors', () => {
     expect(a.ws.readyState).toBe(a.ws.OPEN);
   });
 });
+
+describe('snapshots', () => {
+  async function waitUntil(what: string, cond: () => Promise<boolean>, ms = 10_000) {
+    const end = Date.now() + ms;
+    while (!(await cond())) {
+      if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  const snapSeq = async (s: TestServer, doc: string) => {
+    const { rows } = await s.pool.query<{ seq: string }>(
+      'SELECT seq FROM document_snapshots WHERE doc_id = $1',
+      [doc],
+    );
+    return rows[0] ? Number(rows[0].seq) : 0;
+  };
+
+  it('snapshots every N ops; a fresh client gets the snapshot plus only later ops', async () => {
+    const s = await startTestServer(db.url, {}, { snapshotEvery: 10 });
+    servers.push(s);
+    const doc = randomUUID();
+    const w = await join(s, doc);
+    const text = 'abcdefghijklmnopqrstuvwxy'; // 25 characters
+    for (const op of chain(w.clientId, text)) w.send(op);
+    await w.waitForSeen(25);
+    await waitUntil('snapshot', async () => (await snapSeq(s, doc)) >= 20);
+
+    const fresh = await join(s, doc);
+    const snap = fresh.messages.find((m) => m.type === 'snapshot') as { seq: number };
+    expect(snap.seq).toBeGreaterThanOrEqual(20);
+    expect(fresh.seen().map((x) => x.seq)).toEqual(
+      Array.from({ length: 25 - snap.seq }, (_, i) => snap.seq + 1 + i),
+    );
+    expect(fresh.replicaText()).toBe(text);
+
+    // A reconnect with an exact since still gets plain ops, never a snapshot.
+    const back = await join(s, doc, { since: 22 });
+    expect(back.messages.some((m) => m.type === 'snapshot')).toBe(false);
+    expect(back.seen().map((x) => x.seq)).toEqual([23, 24, 25]);
+  });
+
+  it('refreshes the snapshot when the last person leaves', async () => {
+    const s = await server();
+    const doc = randomUUID();
+    const a = await join(s, doc);
+    for (const op of chain(a.clientId, 'hey')) a.send(op);
+    await a.waitForSeen(3);
+    expect(await snapSeq(s, doc)).toBe(0); // far below SNAPSHOT_EVERY
+    await a.close();
+    await waitUntil('snapshot on leave', async () => (await snapSeq(s, doc)) === 3);
+    const { rows } = await s.pool.query<{ text: string }>(
+      'SELECT text FROM document_snapshots WHERE doc_id = $1',
+      [doc],
+    );
+    expect(rows).toEqual([{ text: 'hey' }]);
+    const fresh = await join(s, doc);
+    expect(fresh.replicaText()).toBe('hey');
+    expect(fresh.seen()).toEqual([]);
+  });
+});
