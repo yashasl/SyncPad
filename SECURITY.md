@@ -174,6 +174,22 @@ with `JWSSignatureVerificationFailed`).
 | History readable with access, 404 for strangers; restore editors only; CSRF; validation | `lets only editors restore; others with access may look; strangers get 404`   |
 | Restore adds history instead of rewriting it; everyone converges                        | `restores a version as new edits that everyone receives, keeping the history` |
 
+### Comments (after v0.4.0)
+
+- Anyone who can open a document can read its comments; writing needs a signed-in user with
+  access (viewers included); strangers get 404 and anonymous writers 401. Resolve: the thread
+  author or an editor/owner. Delete: the comment's author or the document owner (403
+  otherwise). CSRF on every write; 60 comment writes per user per 10 minutes; 500 threads per
+  document. Bodies are 1–2 000 characters without control characters (newlines and tabs
+  allowed); anchors are validated like ops and must be characters that exist in the document.
+  All comment text is rendered as text, never HTML. Comments are deleted with the document.
+
+| Control                                                                        | Test                                                               |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| Read/write/resolve/delete permissions, 404 for strangers, 401 anonymous writes | `enforces who may read, write, resolve and delete`                 |
+| Body, anchor (must exist), quote and key validation; CSRF                      | `validates comments and requires CSRF protection`                  |
+| Thread cap; deleted with the document                                          | `caps threads per document and deletes comments with the document` |
+
 ### Docker / nginx layer
 
 Checked by `scripts/smoke.mjs` (`npm run smoke`) against `docker compose up`, and by the

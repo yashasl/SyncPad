@@ -39,6 +39,13 @@ export interface DocumentSummary {
 
 export const MAX_TITLE_LENGTH = 200;
 export const MAX_INVITES_PER_DOC = 100;
+const MAX_NAME_LENGTH = 60;
+
+/** Name shown to collaborators: the account name, the email's local part, or "Anonymous". */
+export function displayNameOf(user: { name: string | null; email: string } | null): string {
+  if (!user) return 'Anonymous';
+  return (user.name?.trim() || user.email.split('@')[0] || 'User').slice(0, MAX_NAME_LENGTH);
+}
 
 export interface SearchResult {
   id: string;

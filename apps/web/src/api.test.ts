@@ -94,6 +94,32 @@ describe('api client', () => {
     expect(r.calls[0]?.init.body).toBe('{"seq":2}');
   });
 
+  it('reads and writes comments with CSRF-safe JSON requests', async () => {
+    const a = { c: 'x', n: 1 };
+    const run = async (call: (api: ReturnType<typeof createApi>) => Promise<unknown>) => {
+      const f = fakeFetch(200, { threads: [], id: 'c1', resolved: true });
+      await call(createApi(f.impl));
+      return f.calls[0];
+    };
+    expect((await run((x) => x.comments('d1')))?.url).toBe('/api/docs/d1/comments');
+    const add = await run((x) => x.addComment('d1', { body: 'hi', start: a, end: a, quote: 'q' }));
+    expect([add?.url, add?.init.method, add?.init.body]).toEqual([
+      '/api/docs/d1/comments',
+      'POST',
+      '{"body":"hi","start":{"c":"x","n":1},"end":{"c":"x","n":1},"quote":"q"}',
+    ]);
+    const rep = await run((x) => x.reply('d1', 't1', 'yes'));
+    expect([rep?.url, rep?.init.method]).toEqual(['/api/docs/d1/comments/t1/replies', 'POST']);
+    const res = await run((x) => x.resolveThread('d1', 't1', true));
+    expect([res?.url, res?.init.method, res?.init.body]).toEqual([
+      '/api/docs/d1/comments/t1',
+      'PUT',
+      '{"resolved":true}',
+    ]);
+    const del = await run((x) => x.deleteComment('d1', 't1'));
+    expect([del?.url, del?.init.method]).toEqual(['/api/docs/d1/comments/t1', 'DELETE']);
+  });
+
   it('posts the Firebase ID token to the exchange endpoint', async () => {
     const f = fakeFetch(200, { user: { email: 'a@example.test', name: null } });
     await createApi(f.impl).signIn('header.payload.signature');

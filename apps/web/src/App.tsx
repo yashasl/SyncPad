@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, createApi, type Api, type Me } from './api.js';
 import { CursorOverlay, PresenceList } from './CursorOverlay.js';
 import { DocumentList } from './DocumentList.js';
+import { CommentsPanel } from './CommentsPanel.js';
 import { HistoryPanel } from './HistoryPanel.js';
 import { googleIdToken, signInErrorMessage } from './firebase.js';
 import { ShareDialog } from './ShareDialog.js';
@@ -128,6 +129,8 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [showComments, setShowComments] = useState(false);
+  const [commentsVersion, setCommentsVersion] = useState(0);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -149,6 +152,7 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
         setPeers(state.peers);
         setCanUndo(state.canUndo);
         setCanRedo(state.canRedo);
+        setCommentsVersion(state.commentsVersion);
         setText(state.text);
         const ta = textarea.current;
         // Never touch the textarea during IME composition; the client holds remote ops.
@@ -278,6 +282,9 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
         >
           Redo
         </button>
+        <button type="button" onClick={() => setShowComments((v) => !v)}>
+          Comments
+        </button>
         <button type="button" onClick={() => setShowHistory(true)}>
           History
         </button>
@@ -316,39 +323,69 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
           {error}
         </p>
       )}
-      <div className="editor-wrap">
-        <textarea
-          ref={textarea}
-          className="editor editor-text"
-          spellCheck={false}
-          readOnly={readOnly}
-          aria-label="Document text"
-          placeholder={readOnly ? 'You can view this document.' : 'Start typing.'}
-          onInput={(e) => {
-            client.current?.localChange(e.currentTarget.value, selection(e.currentTarget));
-            client.current?.cursorMoved(selection(e.currentTarget));
-          }}
-          onSelect={(e) => client.current?.cursorMoved(selection(e.currentTarget))}
-          onKeyDown={(e) => {
-            if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-            const k = e.key.toLowerCase();
-            if (k === 'z' || k === 'y') {
-              e.preventDefault();
-              if (k === 'y' || e.shiftKey) client.current?.redo();
-              else client.current?.undo();
-            }
-          }}
-          onCompositionStart={() => {
-            composing.current = true;
-            client.current?.compositionStart();
-          }}
-          onCompositionEnd={(e) => {
-            composing.current = false;
-            client.current?.compositionEnd(e.currentTarget.value, selection(e.currentTarget));
-          }}
-        />
-        {peers.some((p) => p.start !== null) && (
-          <CursorOverlay text={text} peers={peers} textarea={textarea} />
+      <div className="workspace">
+        <div className="editor-wrap">
+          <textarea
+            ref={textarea}
+            className="editor editor-text"
+            spellCheck={false}
+            readOnly={readOnly}
+            aria-label="Document text"
+            placeholder={readOnly ? 'You can view this document.' : 'Start typing.'}
+            onInput={(e) => {
+              client.current?.localChange(e.currentTarget.value, selection(e.currentTarget));
+              client.current?.cursorMoved(selection(e.currentTarget));
+            }}
+            onSelect={(e) => client.current?.cursorMoved(selection(e.currentTarget))}
+            onKeyDown={(e) => {
+              if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+              const k = e.key.toLowerCase();
+              if (k === 'z' || k === 'y') {
+                e.preventDefault();
+                if (k === 'y' || e.shiftKey) client.current?.redo();
+                else client.current?.undo();
+              }
+            }}
+            onCompositionStart={() => {
+              composing.current = true;
+              client.current?.compositionStart();
+            }}
+            onCompositionEnd={(e) => {
+              composing.current = false;
+              client.current?.compositionEnd(e.currentTarget.value, selection(e.currentTarget));
+            }}
+          />
+          {peers.some((p) => p.start !== null) && (
+            <CursorOverlay text={text} peers={peers} textarea={textarea} />
+          )}
+        </div>
+        {showComments && (
+          <CommentsPanel
+            api={api}
+            doc={doc}
+            version={commentsVersion}
+            me={me?.user ?? null}
+            isOwner={role === 'owner'}
+            canResolveAll={role === 'owner' || role === 'editor'}
+            selection={() => {
+              const ta = textarea.current;
+              if (!ta || !client.current || ta.selectionStart === ta.selectionEnd) return null;
+              return client.current.anchorsFor(selection(ta));
+            }}
+            currentText={(t) => {
+              const range = client.current?.rangeOf(t.start, t.end);
+              if (!range || range.end <= range.start) return null;
+              return text.slice(range.start, range.end);
+            }}
+            reveal={(t) => {
+              const ta = textarea.current;
+              const range = client.current?.rangeOf(t.start, t.end);
+              if (!ta || !range) return;
+              ta.focus();
+              ta.setSelectionRange(range.start, range.end);
+            }}
+            onClose={() => setShowComments(false)}
+          />
         )}
       </div>
       <footer className="note footer">

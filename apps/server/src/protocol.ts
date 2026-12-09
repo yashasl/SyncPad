@@ -66,8 +66,8 @@ function charId(v: unknown, what: string): Id {
   return { c, n };
 }
 
-/** ROOT or a character id. */
-function anchorId(v: unknown, what: string): Id {
+/** ROOT or a character id (exact shape). Throws ProtocolError('BAD_MESSAGE'). */
+export function anchorId(v: unknown, what: string): Id {
   const o = shape(v, ['c', 'n'], what);
   if (o.c === '' && o.n === 0) return { c: '', n: 0 };
   return charId(o, what);

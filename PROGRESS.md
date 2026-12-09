@@ -879,3 +879,31 @@ is now checked by its own exit code.
   edits untouched, deleted text restored in place after concurrent edits incl. redo/undo
   again, text already deleted by someone else skipped, ops sent + viewer no-op). Mutation:
   re-inserting at the document start instead of after the tombstone → that test fails.
+
+## After v0.4.0 — feature 3: comments on text (2026-12-09)
+
+- `migrations/006_comments.sql`: threads (root rows with `anchor_start`/`anchor_end` CRDT ids
+  and a quote) and replies (`parent_id`), cascade-deleted with the document; a CHECK makes
+  anchors required exactly for thread roots.
+- `comments.ts` + API `GET/POST /api/docs/:id/comments`, `POST …/comments/:cid/replies`,
+  `PUT …/comments/:cid {resolved}`, `DELETE …/comments/:cid`; permissions and limits in
+  SECURITY.md. Anchors are parsed with the protocol's strict `anchorId` (now exported) and
+  must exist as inserted characters. Changes push `{type:"comments-changed"}` to open
+  sockets; clients refetch. `displayNameOf` moved to `accounts.ts` (shared by presence and
+  comments); `/api/me` now also returns the user's id (for showing Delete on own comments).
+- Web: `SyncClient.anchorsFor(selection)` / `rangeOf(start, end)` / `commentsVersion`;
+  `CommentsPanel` (comment on selection, replies, resolve/reopen, delete, show resolved);
+  each thread shows the current text at its anchors and clicking selects it in the editor.
+- Gate: integration 98/98 three times (4 new: lifecycle + live push + anchors surviving an
+  insert before them; permission matrix; validation + CSRF; thread cap + cascade). Mutation:
+  letting anyone delete → the permission test fails. Web 87 (4 new); lint exit 0; Docker:
+  migration 006 applied to the existing volume, `SMOKE OK`, `AUTH SMOKE OK`.
+- Not verified in a browser in this session (no browser automation): the panel layout and
+  the selection-reveal behaviour; logic is unit-tested.
+
+## After v0.4.0 — summary (no version tag, per user)
+
+Features 8 (stats, filter, search), 5 (export/import), 6 (delete, transfer, invites),
+7 (snapshots), 1 (version history), 2 (collaborative undo/redo) and 3 (comments) are
+committed and pushed to `main`; the version stays v0.4.0 as requested. Totals: crdt 66,
+server 67, web 87 unit tests; integration 98; migrations 001–006.

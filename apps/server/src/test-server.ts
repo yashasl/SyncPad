@@ -7,6 +7,7 @@ import { loadConfig, type Config } from './config.js';
 import { silentLogger, type Logger } from './logger.js';
 import { createSyncServer } from './server.js';
 import { Accounts } from './accounts.js';
+import { Comments } from './comments.js';
 import { History } from './history.js';
 import { Snapshots } from './snapshots.js';
 import { Store, type StoredOp } from './store.js';
@@ -58,6 +59,7 @@ export async function startTestServer(
     new Accounts(pool),
     snapshots,
     new History(pool, snapshots),
+    new Comments(pool),
     options.logger ?? silentLogger,
   );
   await new Promise<void>((resolve) => server.http.listen(options.port ?? 0, '127.0.0.1', resolve));
@@ -87,6 +89,7 @@ export type ServerMsg =
   | { type: 'access'; role: 'owner' | 'editor' | 'viewer'; canRename: boolean; title: string }
   | { type: 'title'; title: string }
   | { type: 'snapshot'; seq: number; state: RgaSnapshot }
+  | { type: 'comments-changed' }
   | { type: 'peers'; peers: Peer[] }
   | ({ type: 'peer' } & Peer)
   | { type: 'leave'; clientId: string }

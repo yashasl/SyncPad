@@ -632,3 +632,34 @@ describe('collaborative undo / redo', () => {
     expect(u.redo()).toBe(false);
   });
 });
+
+describe('comment anchors', () => {
+  it('anchors a selection to characters, so it follows the text', () => {
+    last().open();
+    client.localChange('hello world', { start: 11, end: 11 });
+    const seq = echoAll(last());
+    const a = client.anchorsFor({ start: 6, end: 11 }); // "world"
+    expect(a.quote).toBe('world');
+    expect(client.rangeOf(a.start, a.end)).toEqual({ start: 6, end: 11 });
+    const other = new Rga(OTHER);
+    for (const op of opsSent(last())) other.apply(op);
+    last().receive({ type: 'op', seq, op: other.localInsert(0, '>') });
+    expect(client.rangeOf(a.start, a.end)).toEqual({ start: 7, end: 12 });
+    expect(state().text.slice(7, 12)).toBe('world');
+  });
+
+  it('handles a backwards selection and unknown anchors', () => {
+    last().open();
+    client.localChange('abc', { start: 3, end: 3 });
+    expect(client.anchorsFor({ start: 3, end: 1 }).quote).toBe('bc');
+    expect(client.rangeOf({ c: 'ghost', n: 9 }, { c: 'ghost', n: 9 })).toBeNull();
+  });
+
+  it('counts comment changes pushed by the server', () => {
+    last().open();
+    expect(state().commentsVersion).toBe(0);
+    last().receive({ type: 'comments-changed' });
+    last().receive({ type: 'comments-changed' });
+    expect(state().commentsVersion).toBe(2);
+  });
+});
