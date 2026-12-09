@@ -6,12 +6,10 @@ export interface TextStats {
 }
 
 export function textStats(text: string): TextStats {
-  let characters = 0;
-  for (const _ of text) characters++;
   const trimmed = text.trim();
   return {
     words: trimmed === '' ? 0 : trimmed.split(/\s+/u).length,
-    characters,
+    characters: [...text].length,
     lines: text === '' ? 0 : text.split('\n').length,
   };
 }
