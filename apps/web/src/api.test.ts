@@ -73,6 +73,13 @@ describe('api client', () => {
     expect(d.calls[0]?.init.headers).toEqual({ 'Content-Type': 'application/json' });
   });
 
+  it('searches with an encoded query', async () => {
+    const f = fakeFetch(200, { results: [] });
+    await createApi(f.impl).search('50% & more');
+    expect(f.calls[0]?.url).toBe('/api/search?q=50%25%20%26%20more');
+    expect(f.calls[0]?.init.method).toBe('GET');
+  });
+
   it('posts the Firebase ID token to the exchange endpoint', async () => {
     const f = fakeFetch(200, { user: { email: 'a@example.test', name: null } });
     await createApi(f.impl).signIn('header.payload.signature');

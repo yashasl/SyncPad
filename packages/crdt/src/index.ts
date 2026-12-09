@@ -10,4 +10,13 @@ export {
   key,
   opKey,
 } from './rga.js';
-export type { ApplyResult, CrdtErrorCode, DelOp, Id, InsOp, Op, RgaOptions } from './rga.js';
+export type {
+  ApplyResult,
+  CrdtErrorCode,
+  DelOp,
+  Id,
+  InsOp,
+  Op,
+  RgaOptions,
+  RgaSnapshot,
+} from './rga.js';

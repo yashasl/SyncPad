@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
-import type { Op } from '@syncpad/crdt';
+import { Rga, type Op, type RgaSnapshot } from '@syncpad/crdt';
 import { Pool } from 'pg';
 import { WebSocket } from 'ws';
 import { loadConfig, type Config } from './config.js';
 import { silentLogger, type Logger } from './logger.js';
 import { createSyncServer } from './server.js';
 import { Accounts } from './accounts.js';
+import { Snapshots } from './snapshots.js';
 import { Store, type StoredOp } from './store.js';
 
 /** Test helpers: a real server on a random port and a small protocol client. */
@@ -23,6 +24,8 @@ export interface TestServerOptions {
   /** Fixed port (e.g. from freePort()) so PUBLIC_URL can be known before listening. */
   port?: number;
   logger?: Logger;
+  /** Snapshot interval (ops) for tests; defaults to SNAPSHOT_EVERY. */
+  snapshotEvery?: number;
 }
 
 /** A port that was free a moment ago (tests only). */
@@ -51,6 +54,7 @@ export async function startTestServer(
     config,
     new Store(pool, config.maxOpsPerDoc),
     new Accounts(pool),
+    new Snapshots(pool, options.logger ?? silentLogger, options.snapshotEvery),
     options.logger ?? silentLogger,
   );
   await new Promise<void>((resolve) => server.http.listen(options.port ?? 0, '127.0.0.1', resolve));
@@ -79,6 +83,7 @@ export interface Peer {
 export type ServerMsg =
   | { type: 'access'; role: 'owner' | 'editor' | 'viewer'; canRename: boolean; title: string }
   | { type: 'title'; title: string }
+  | { type: 'snapshot'; seq: number; state: RgaSnapshot }
   | { type: 'peers'; peers: Peer[] }
   | ({ type: 'peer' } & Peer)
   | { type: 'leave'; clientId: string }
@@ -165,6 +170,14 @@ export class TestClient {
     return this.messages.flatMap((m) =>
       m.type === 'history' ? m.ops : m.type === 'op' ? [{ seq: m.seq, op: m.op }] : [],
     );
+  }
+
+  /** The document as a real client would build it: snapshot (if any) plus every op seen. */
+  replicaText(): string {
+    const snap = this.messages.find((m) => m.type === 'snapshot');
+    const replica = snap ? Rga.fromSnapshot(this.clientId, snap.state) : new Rga(this.clientId);
+    for (const { op } of this.seen()) replica.apply(op);
+    return replica.text();
   }
 
   waitFor(pred: (m: ServerMsg) => boolean, timeoutMs = 5000): Promise<ServerMsg> {

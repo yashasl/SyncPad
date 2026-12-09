@@ -47,3 +47,34 @@ console.log(`≈ local keystroke total                  ${(ins + 2 * text).toFix
 console.log(
   `≈ remote op total                        ${(2 * anchor + 2 * restore + text).toFixed(3)} ms`,
 );
+
+// Initial load: replaying every op vs loading a snapshot (incl. JSON parse, like a client).
+{
+  const ops = [];
+  let p = ROOT;
+  for (let n = 1; n <= N; n++) {
+    const op = { t: 'ins', id: { c: 'writer', n }, parent: p, ch: 'abcdefghij'[n % 10] };
+    ops.push(op);
+    p = op.id;
+  }
+  const json = JSON.stringify(r.toSnapshot());
+  const replay = time(
+    'load by replaying ops',
+    () => {
+      const x = new Rga('load');
+      for (const op of ops) x.apply(op);
+      return x.text().length;
+    },
+    5,
+  );
+  const snap = time(
+    'load from snapshot (JSON.parse + build)',
+    () => {
+      return Rga.fromSnapshot('load', JSON.parse(json)).text().length;
+    },
+    5,
+  );
+  console.log(
+    `≈ snapshot load speed-up                 ${(replay / snap).toFixed(1)}x (${(json.length / 1024).toFixed(0)} KB JSON)`,
+  );
+}

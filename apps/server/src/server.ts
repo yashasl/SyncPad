@@ -9,6 +9,7 @@ import type { Config } from './config.js';
 import { ConnectionCounter, SlidingWindowCounter, TokenBucket } from './limits.js';
 import { errorFields, type Logger } from './logger.js';
 import { ProtocolError, isUuid, parseClientMessage, type ErrorCode } from './protocol.js';
+import type { Snapshots } from './snapshots.js';
 import type { StoredOp, Store } from './store.js';
 
 export const MAX_PAYLOAD_BYTES = 16 * 1024;
@@ -81,6 +82,7 @@ export function createSyncServer(
   config: Config,
   store: Store,
   accounts: Accounts,
+  snapshots: Snapshots,
   log: Logger,
 ): SyncServer {
   const ipConns = new ConnectionCounter(config.maxConnectionsPerIp);
@@ -106,6 +108,7 @@ export function createSyncServer(
     closeSession,
     broadcastTitle,
     closeDocument,
+    refreshSnapshot: (docId) => snapshots.refresh(docId),
   });
 
   const http = createServer((req, res) => {
@@ -284,6 +287,8 @@ export function createSyncServer(
         const room = rooms.get(docId);
         room?.conns.delete(conn);
         if (room && conn.ready) announceLeave(room, conn);
+        // Last one out: bring the snapshot up to date (fast next load, fresh search text).
+        if (room && room.conns.size === 0) void snapshots.refresh(docId);
         dropRoomIfIdle(docId);
       }
     });
@@ -359,6 +364,7 @@ export function createSyncServer(
       case 'stored':
         if (result.createdDoc) newDocs.record(conn.ip);
         broadcast(room, { seq: result.seq, op });
+        snapshots.afterStore(docId, result.seq);
         // A signed-in creator makes the document private: re-check everyone else in it.
         if (result.createdDoc && conn.userId !== null) await reevaluate(docId);
         return;
@@ -392,6 +398,7 @@ export function createSyncServer(
 
   /** Closes every socket of a deleted document; marking them closing also stops queued ops. */
   function closeDocument(docId: string): void {
+    snapshots.forget(docId);
     for (const c of rooms.get(docId)?.conns ?? []) {
       fail(c, 'DOC_DELETED', 'this document was deleted by its owner');
     }
@@ -436,6 +443,15 @@ export function createSyncServer(
     roomFor(docId).conns.add(conn);
     let cursor = since;
     try {
+      // A fresh client starts from the latest snapshot and only gets the ops after it.
+      if (since === 0) {
+        const snap = await snapshots.latest(docId);
+        if (conn.closing) return;
+        if (snap) {
+          send(conn, { type: 'snapshot', seq: snap.seq, state: snap.state });
+          cursor = snap.seq;
+        }
+      }
       for (;;) {
         const page = await store.historyPage(docId, cursor, config.historyPageSize);
         if (conn.closing) return;
@@ -521,6 +537,7 @@ export function createSyncServer(
     http.closeIdleConnections();
     // Let ops that were already received finish and be broadcast.
     await Promise.all([...rooms.values()].map((r) => r.chain));
+    await snapshots.idle();
     const socketsClosed = [...conns].map(
       (c) =>
         new Promise<void>((resolve) => {

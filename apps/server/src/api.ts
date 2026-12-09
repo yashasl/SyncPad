@@ -67,6 +67,8 @@ export interface ApiDeps {
   broadcastTitle(docId: string, title: string): void;
   /** Closes every socket of a deleted document (they must not reconnect). */
   closeDocument(docId: string): void;
+  /** Brings a document's snapshot up to date (used after an import). */
+  refreshSnapshot(docId: string): Promise<void>;
 }
 
 /** Small JSON API on plain node:http. Returns false if the path is not under /api/. */
@@ -244,6 +246,16 @@ export function createApi(deps: ApiDeps) {
       return send(res, 204, undefined, { 'Set-Cookie': cookie(SESSION_COOKIE, '', '/', 0) });
     }
 
+    // Search my documents by title and text (text as of the latest snapshot).
+    if (pathname === '/api/search' && method === 'GET') {
+      const s = await requireSession(req);
+      const q = (url.searchParams.get('q') ?? '').trim();
+      if ([...q].length < 1 || [...q].length > 100) {
+        throw new HttpError(400, 'q must be 1-100 characters');
+      }
+      return send(res, 200, { results: await accounts.searchDocuments(s.user.id, q) });
+    }
+
     if (pathname === '/api/docs' && method === 'GET') {
       const s = await requireSession(req);
       return send(res, 200, { documents: await accounts.listDocuments(s.user.id) });
@@ -271,6 +283,7 @@ export function createApi(deps: ApiDeps) {
       const id = randomUUID();
       await accounts.importDocument(id, s.user.id, title, chars);
       deps.newDocs.record(ip);
+      await deps.refreshSnapshot(id);
       return send(res, 201, { id, characters: chars.length });
     }
 

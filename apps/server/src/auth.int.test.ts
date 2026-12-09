@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Rga } from '@syncpad/crdt';
+import { Rga, type RgaSnapshot } from '@syncpad/crdt';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -661,13 +661,15 @@ describe('import a text file', () => {
 
     const c = await alice.join(st, id);
     expect(c.messages[0]).toMatchObject({ type: 'access', role: 'owner', title: 'notes.txt' });
-    const replica = new Rga(c.clientId);
-    for (const { op } of c.seen()) replica.apply(op);
-    expect(replica.text()).toBe(expected);
-    expect(replica.pendingCount).toBe(0);
+    // Imports are snapshotted right away, so the client loads a snapshot, not every op.
+    const snap = c.messages.find((m) => m.type === 'snapshot');
+    expect(snap).toMatchObject({ type: 'snapshot', seq: characters });
+    expect(c.seen()).toEqual([]);
+    expect(c.replicaText()).toBe(expected);
     // The imported document keeps working: the owner can type after it.
+    const replica = Rga.fromSnapshot(c.clientId, (snap as { state: RgaSnapshot }).state);
     c.send(replica.localInsert(replica.visibleLength, '!'));
-    await c.waitForSeen(characters + 1);
+    await c.waitForSeen(1);
 
     const anon = await joinWith(st, id);
     expect(anon.messages.some(isError('FORBIDDEN'))).toBe(true);
@@ -829,5 +831,68 @@ describe('document management', () => {
     );
     expect((await put('one-more@example.test', 'viewer')).status).toBe(409);
     expect((await put('bulk1@example.test', 'editor')).status).toBe(200); // existing invite
+  });
+});
+
+describe('search my documents', () => {
+  async function typeAndLeave(st: Stack, b: Browser, doc: string, text: string) {
+    const c = await b.join(st, doc);
+    const r = new Rga(c.clientId);
+    for (const ch of text) c.send(r.localInsert(r.visibleLength, ch));
+    await c.waitForSeen([...text].length);
+    await c.close();
+    const end = Date.now() + 10_000;
+    for (;;) {
+      const { rows } = await st.s.pool.query<{ text: string }>(
+        'SELECT text FROM document_snapshots WHERE doc_id = $1',
+        [doc],
+      );
+      if (rows[0]?.text === text) return;
+      if (Date.now() > end) throw new Error('snapshot not written');
+      await new Promise((res) => setTimeout(res, 50));
+    }
+  }
+
+  async function search(b: Browser, q: string) {
+    const r = await b.fetch(`/api/search?q=${encodeURIComponent(q)}`);
+    const body = (await r.json()) as { results?: { id: string; snippet: string | null }[] };
+    return { status: r.status, results: body.results };
+  }
+
+  it('finds my documents by text or title, with a snippet', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const bob = await signedIn(st, email());
+    const a1 = await newDoc(alice);
+    const a2 = await newDoc(alice);
+    const b1 = await newDoc(bob);
+    await typeAndLeave(st, alice, a1, 'The quarterly Budget is 50% done_ok');
+    await alice.json(`/api/docs/${a2}/title`, 'PUT', { title: 'Budget notes' });
+    await typeAndLeave(st, bob, b1, 'Bob also has a budget');
+
+    const found = await search(alice, 'budget');
+    expect(found.status).toBe(200);
+    expect(found.results?.map((r) => r.id).sort()).toEqual([a1, a2].sort());
+    expect(found.results?.find((r) => r.id === a1)?.snippet).toContain('Budget');
+    expect(found.results?.find((r) => r.id === a2)?.snippet).toBeNull(); // title match only
+    // % and _ are literal characters, not wildcards.
+    expect((await search(alice, '50%')).results?.map((r) => r.id)).toEqual([a1]);
+    expect((await search(alice, 'B_dget')).results).toEqual([]); // _ would match 'u' if it were a wildcard
+    // Never another user's documents.
+    expect((await search(bob, 'quarterly')).results).toEqual([]);
+    expect((await search(alice, ' ')).status).toBe(400);
+    expect((await search(alice, 'x'.repeat(101))).status).toBe(400);
+    expect((await new Browser(st.base).fetch('/api/search?q=budget')).status).toBe(401);
+  });
+
+  it('removes the snapshot with a deleted document', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const doc = await newDoc(alice);
+    await typeAndLeave(st, alice, doc, 'secret plan');
+    await alice.json(`/api/docs/${doc}`, 'DELETE', {});
+    expect(
+      await count(st, 'SELECT count(*)::int AS n FROM document_snapshots WHERE doc_id = $1', [doc]),
+    ).toBe(0);
   });
 });

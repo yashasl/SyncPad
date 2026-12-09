@@ -40,6 +40,15 @@ export interface DocumentSummary {
 export const MAX_TITLE_LENGTH = 200;
 export const MAX_INVITES_PER_DOC = 100;
 
+export interface SearchResult {
+  id: string;
+  title: string;
+  role: Role;
+  updatedAt: string;
+  /** A short piece of the text around the first match, or null for a title-only match. */
+  snippet: string | null;
+}
+
 export interface Invite {
   email: string;
   role: 'editor' | 'viewer';
@@ -282,6 +291,41 @@ export class Accounts {
       role: r.role,
       updatedAt: r.updated_at.toISOString(),
       createdAt: r.created_at.toISOString(),
+    }));
+  }
+
+  /**
+   * Documents the user is a member of whose title or snapshot text contains `q`
+   * (case-insensitive). strpos() is used instead of LIKE so % and _ in the query are literal.
+   */
+  async searchDocuments(userId: string, q: string): Promise<SearchResult[]> {
+    const { rows } = await this.pool.query<{
+      id: string;
+      title: string;
+      role: Role;
+      updated_at: Date;
+      snippet: string | null;
+    }>(
+      `SELECT d.id, d.title, m.role, d.updated_at,
+              CASE WHEN strpos(lower(s.text), lower($2)) > 0
+                   THEN substring(s.text FROM greatest(strpos(lower(s.text), lower($2)) - 40, 1)
+                                         FOR 120)
+              END AS snippet
+         FROM document_members m
+         JOIN documents d ON d.id = m.doc_id
+         LEFT JOIN document_snapshots s ON s.doc_id = d.id
+        WHERE m.user_id = $1
+          AND (strpos(lower(d.title), lower($2)) > 0 OR strpos(lower(s.text), lower($2)) > 0)
+        ORDER BY d.updated_at DESC, d.id
+        LIMIT 50`,
+      [userId, q],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      role: r.role,
+      updatedAt: r.updated_at.toISOString(),
+      snippet: r.snippet,
     }));
   }
 

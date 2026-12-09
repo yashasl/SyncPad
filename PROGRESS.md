@@ -796,3 +796,46 @@ is now checked by its own exit code.
 - Gate: integration 86/86 (4 new: delete incl. CSRF/non-owner/data removal/socket close;
   transfer incl. non-member/self/non-owner; invite → sign-in → access with case-insensitive
   email; cancel + cap); web 73; lint exit 0; typecheck 0.
+
+## After v0.4.0 — features 7 (snapshots) and 8b (content search) (2026-12-09)
+
+**Change**
+
+- CRDT: `toSnapshot()` / `Rga.fromSnapshot()` — every character incl. tombstones in document
+  order as `[client index, counter, char, deleted]` with a client-id table; no parent pointers
+  are needed because the linear insertion rule only compares ids along the order. Loading
+  validates version, shape, ids, counters, characters, flags and duplicates.
+- Server: `migrations/005_snapshots.sql` (one row per document: seq, state, text);
+  `snapshots.ts` refreshes a document's snapshot every 1 000 ops and when its last socket
+  leaves (single-flight per document; never overwrites a newer snapshot; runs on shutdown
+  before the pool closes). A client with `since = 0` receives `{type:"snapshot", seq, state}`
+  then only ops after `seq`; reconnects with `since > 0` still get exact ops. Imports are
+  snapshotted immediately. **Operations are never deleted** — version history needs them —
+  so this is a load-time optimization, not storage compaction.
+- Search: `GET /api/search?q=` (signed-in; 1–100 characters) over the caller's documents'
+  titles and snapshot text, case-insensitive, with a ~120-character snippet. Uses `strpos`,
+  not `LIKE`, so `%` and `_` are literal. Text is as of the latest snapshot (a document being
+  edited can lag by up to 1 000 ops until someone leaves it).
+- Web: the sync client loads snapshots and re-applies edits typed before the first sync;
+  "My documents" searches text and titles from 2 characters (debounced), otherwise filters
+  titles instantly. Smoke scripts understand snapshot frames.
+
+**Problems found and fixed**
+
+- My first search test asserted that `e_o` finds nothing, but the text really contains
+  `done_ok`; replaced with `B_dget` (only a wildcard `_` would match "Budget").
+- The import test now expects the immediate snapshot (intended change).
+- A test variable named `state` shadowed the test helper `state()` (typecheck caught it).
+
+**Gate**
+
+- crdt 63 (13 new: loaded replica keeps converging with the original and the tree oracle
+  under 800 further shuffled concurrent ops ×3 seeds, JSON round trip, tombstones/emoji,
+  empty, 8 malformed snapshots); web 76; integration 90/90 three times (snapshot every N with
+  fresh vs reconnecting clients, refresh on leave, search incl. literal `%`/`_`, no access
+  to other users' documents, validation, snapshot removed with a deleted document).
+- Mutation checks: dropping tombstones when loading → 3 snapshot tests fail; naive `ILIKE`
+  search → the wildcard test fails. Both restored.
+- `npm run bench` (100k characters): load by replaying ops 424 ms vs from snapshot incl.
+  `JSON.parse` 152 ms (2.8×; snapshot JSON 1.5 MB instead of 100 000 op messages).
+- Docker: migrations 004 and 005 applied to the existing volume; `SMOKE OK`, `AUTH SMOKE OK`.

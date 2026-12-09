@@ -82,6 +82,9 @@ const roleIn = (frames) => frames.find((f) => f.type === 'access')?.role ?? null
 const errorIn = (frames) => frames.find((f) => f.type === 'error')?.code ?? null;
 const opsIn = (frames) =>
   frames.flatMap((f) => (f.type === 'history' ? f.ops : f.type === 'op' ? [f] : []));
+/** Characters received: from a snapshot (if the server sent one) plus ops. */
+const charsIn = (frames) =>
+  (frames.find((f) => f.type === 'snapshot')?.state.nodes.length ?? 0) + opsIn(frames).length;
 
 const fake = await startFakeFirebase({ port: 9000, host: '0.0.0.0', projectId: 'syncpad-smoke' });
 
@@ -169,7 +172,7 @@ try {
   check(
     'viewer receives history but its op is rejected',
     roleIn(b.frames) === 'viewer' &&
-      opsIn(b.frames).length === 1 &&
+      charsIn(b.frames) === 1 &&
       errorIn(b.frames) === 'FORBIDDEN' &&
       b.closeCode === 1008,
   );

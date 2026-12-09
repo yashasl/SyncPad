@@ -1,4 +1,13 @@
-import { CrdtError, ROOT, Rga, key, opKey, type Id, type Op } from '@syncpad/crdt';
+import {
+  CrdtError,
+  ROOT,
+  Rga,
+  key,
+  opKey,
+  type Id,
+  type Op,
+  type RgaSnapshot,
+} from '@syncpad/crdt';
 import { colorFor, type PeerCursor } from './presence.js';
 
 /**
@@ -66,7 +75,8 @@ type ServerMessage =
   | { type: 'title'; title: string }
   | { type: 'peers'; peers: WirePeer[] }
   | ({ type: 'peer' } & WirePeer)
-  | { type: 'leave'; clientId: string };
+  | { type: 'leave'; clientId: string }
+  | { type: 'snapshot'; seq: number; state: RgaSnapshot };
 
 interface WirePeer {
   clientId: string;
@@ -137,7 +147,8 @@ export function diffText(before: string, after: string, caret?: number): TextCha
 }
 
 export class SyncClient {
-  readonly rga: Rga;
+  /** Replaced when the server sends a snapshot on the first connect. */
+  rga: Rga;
   lastSeq = 0;
   /** Unconfirmed local ops, in creation order. */
   readonly outbox: Op[] = [];
@@ -355,6 +366,10 @@ export class SyncClient {
     } catch {
       return;
     }
+    if (msg.type === 'snapshot') {
+      this.loadSnapshot(msg.seq, msg.state);
+      return;
+    }
     if (msg.type === 'peers') {
       this.peerMap.clear();
       for (const p of msg.peers) this.peerMap.set(p.clientId, p);
@@ -412,6 +427,35 @@ export class SyncClient {
   }
 
   /** Applies remote ops while keeping the caret and selection on the same characters. */
+  /**
+   * Starts from the server's snapshot (sent only to a client with since = 0). Edits typed before
+   * the first sync are still in the outbox; they are re-applied on top so nothing is lost.
+   */
+  private loadSnapshot(seq: number, state: RgaSnapshot): void {
+    const selection = this.composing ? this.selection : this.opts.getSelection();
+    const anchor = (index: number): Id =>
+      index <= 0 ? ROOT : (this.rga.visibleIdAt(index - 1) ?? ROOT);
+    const startAnchor = anchor(selection.start);
+    const endAnchor = anchor(selection.end);
+    const fresh = Rga.fromSnapshot(this.opts.clientId, state);
+    for (const op of this.outbox) fresh.apply(op);
+    this.rga = fresh;
+    this.lastSeq = Math.max(this.lastSeq, seq);
+    const restore = (id: Id, fallback: number) => {
+      try {
+        return this.rga.visibleCountThrough(id);
+      } catch (err) {
+        if (err instanceof CrdtError) return Math.min(fallback, this.rga.visibleLength);
+        throw err;
+      }
+    };
+    this.selection = {
+      start: restore(startAnchor, selection.start),
+      end: restore(endAnchor, selection.end),
+    };
+    this.emit();
+  }
+
   private applyRemote(ops: Op[], selection: Selection): void {
     this.confirm(ops);
     const anchor = (index: number): Id =>
