@@ -5,6 +5,7 @@ import { DocumentList } from './DocumentList.js';
 import { googleIdToken, signInErrorMessage } from './firebase.js';
 import { ShareDialog } from './ShareDialog.js';
 import type { PeerCursor } from './presence.js';
+import { formatStats, textStats } from './stats.js';
 import { SyncClient, type Role, type Status } from './sync.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -287,10 +288,15 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
           <CursorOverlay text={text} peers={peers} textarea={textarea} />
         )}
       </div>
-      <footer className="note">
-        {role === 'owner'
-          ? 'You own this document. Use Share to control who can open it.'
-          : 'Anyone with access to this link can see this document.'}
+      <footer className="note footer">
+        <span>
+          {role === 'owner'
+            ? 'You own this document. Use Share to control who can open it.'
+            : 'Anyone with access to this link can see this document.'}
+        </span>
+        <span className="stats" aria-live="polite">
+          {formatStats(textStats(text))}
+        </span>
       </footer>
       {sharing && <ShareDialog api={api} doc={doc} onClose={() => setSharing(false)} />}
     </main>
