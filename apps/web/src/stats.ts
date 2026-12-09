@@ -25,3 +25,8 @@ export function matchesTitle(title: string, query: string): boolean {
   if (q === '') return true;
   return (title || 'Untitled').toLocaleLowerCase().includes(q);
 }
+
+/** The items whose title matches `query` (see matchesTitle), in their original order. */
+export function filterByTitle<T extends { title: string }>(items: T[], query: string): T[] {
+  return items.filter((d) => matchesTitle(d.title, query));
+}
