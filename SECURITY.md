@@ -161,6 +161,19 @@ with `JWSSignatureVerificationFailed`).
 | Invites claimed only by that email on sign-in; cancel; 100 cap          | `invites someone who has not signed in yet…`, `cancels invites and caps them…` |
 | Import limits and validation; small body limit elsewhere                | `validates the request`, `keeps the small body limit on other API routes`      |
 
+### Version history (after v0.4.0)
+
+- `GET /api/docs/:id/history[/:seq]` requires the same access as opening the document
+  (members by role, others by link access; strangers get 404). `POST /api/docs/:id/restore`
+  is CSRF-checked and needs editor or owner access (viewers 403). A restore is applied as
+  ordinary edits in the document's op queue, so it is itself recorded in the history and
+  never rewrites it; the per-document op cap still applies (409).
+
+| Control                                                                                 | Test                                                                          |
+| --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| History readable with access, 404 for strangers; restore editors only; CSRF; validation | `lets only editors restore; others with access may look; strangers get 404`   |
+| Restore adds history instead of rewriting it; everyone converges                        | `restores a version as new edits that everyone receives, keeping the history` |
+
 ### Docker / nginx layer
 
 Checked by `scripts/smoke.mjs` (`npm run smoke`) against `docker compose up`, and by the

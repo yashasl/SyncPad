@@ -428,3 +428,50 @@ button.danger {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.dialog.history {
+  width: min(900px, 100%);
+}
+
+.history-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 50vh;
+}
+
+.versions {
+  display: flex;
+  flex: 0 1 16rem;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 60vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.versions button {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  text-align: left;
+}
+
+.versions button.selected {
+  border-color: var(--fg);
+}
+
+.versions small {
+  color: var(--muted);
+}
+
+.preview {
+  flex: 1 1 20rem;
+  min-height: 50vh;
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  resize: none;
+}

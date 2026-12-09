@@ -6,6 +6,7 @@ import type { Config } from './config.js';
 import { migrate } from './migrate.js';
 import { createTempDatabase, type TempDatabase } from './test-db.js';
 import {
+  ORIGIN,
   ROOT_ID,
   TestClient,
   ins,
@@ -598,5 +599,39 @@ describe('snapshots', () => {
     const fresh = await join(s, doc);
     expect(fresh.replicaText()).toBe('hey');
     expect(fresh.seen()).toEqual([]);
+  });
+});
+
+describe('version history with snapshots', () => {
+  it('rebuilds old versions and restores correctly when a newer snapshot exists', async () => {
+    const s = await startTestServer(db.url, {}, { snapshotEvery: 5 });
+    servers.push(s);
+    const doc = randomUUID();
+    const a = await join(s, doc);
+    const ops = chain(a.clientId, 'hello world');
+    for (const op of ops) a.send(op);
+    await a.waitForSeen(11);
+    const end = Date.now() + 10_000;
+    while (
+      (await s.pool.query('SELECT 1 FROM document_snapshots WHERE doc_id = $1', [doc])).rowCount ===
+      0
+    ) {
+      if (Date.now() > end) throw new Error('no snapshot');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const at = async (seq: number) =>
+      ((await (await fetch(`${s.base}/api/docs/${doc}/history/${seq}`)).json()) as { text: string })
+        .text;
+    expect(await at(5)).toBe('hello'); // older than the snapshot: replayed from the start
+    expect(await at(11)).toBe('hello world');
+    const res = await fetch(`${s.base}/api/docs/${doc}/restore`, {
+      method: 'POST',
+      headers: { Origin: ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seq: 5 }),
+    });
+    expect(res.status).toBe(200);
+    const { ops: n } = (await res.json()) as { ops: number };
+    await a.waitForSeen(11 + n);
+    expect(a.replicaText()).toBe('hello');
   });
 });

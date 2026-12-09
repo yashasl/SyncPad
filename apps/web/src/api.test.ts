@@ -80,6 +80,20 @@ describe('api client', () => {
     expect(f.calls[0]?.init.method).toBe('GET');
   });
 
+  it('reads history and restores with a JSON POST', async () => {
+    const h = fakeFetch(200, { latestSeq: 3, versions: [] });
+    await createApi(h.impl).history('d1');
+    expect(h.calls[0]?.url).toBe('/api/docs/d1/history');
+    const v = fakeFetch(200, { seq: 2, text: 'ab' });
+    expect(await createApi(v.impl).version('d1', 2)).toEqual({ seq: 2, text: 'ab' });
+    expect(v.calls[0]?.url).toBe('/api/docs/d1/history/2');
+    const r = fakeFetch(200, { ops: 4 });
+    expect(await createApi(r.impl).restore('d1', 2)).toEqual({ ops: 4 });
+    expect(r.calls[0]?.url).toBe('/api/docs/d1/restore');
+    expect(r.calls[0]?.init.method).toBe('POST');
+    expect(r.calls[0]?.init.body).toBe('{"seq":2}');
+  });
+
   it('posts the Firebase ID token to the exchange endpoint', async () => {
     const f = fakeFetch(200, { user: { email: 'a@example.test', name: null } });
     await createApi(f.impl).signIn('header.payload.signature');

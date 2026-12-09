@@ -4,11 +4,13 @@ import {
   Accounts,
   EmailInUseError,
   InviteLimitError,
+  canEdit,
   MAX_TITLE_LENGTH,
   SESSION_TTL_MS,
   type Session,
 } from './accounts.js';
 import { TokenError, type FirebaseTokenVerifier } from './firebase.js';
+import type { History } from './history.js';
 import type { Config } from './config.js';
 import type { SlidingWindowCounter } from './limits.js';
 import { errorFields, type Logger } from './logger.js';
@@ -69,6 +71,9 @@ export interface ApiDeps {
   closeDocument(docId: string): void;
   /** Brings a document's snapshot up to date (used after an import). */
   refreshSnapshot(docId: string): Promise<void>;
+  history: History;
+  /** Restores a past version as new edits (see server.ts). */
+  restore(docId: string, seq: number): Promise<{ status: 'ok' | 'doc-full'; ops: number }>;
 }
 
 /** Small JSON API on plain node:http. Returns false if the path is not under /api/. */
@@ -310,6 +315,47 @@ export function createApi(deps: ApiDeps) {
       deps.closeDocument(docId);
       await accounts.deleteDocument(docId);
       return send(res, 204, undefined);
+    }
+
+    // Version history: anyone who can open the document may look; editors may restore.
+    const hv = /^\/api\/docs\/([^/]+)\/history(?:\/(\d{1,15}))?$/.exec(pathname);
+    if (hv && method === 'GET') {
+      const docId = (hv[1] as string).toLowerCase();
+      if (!isUuid(docId)) throw new HttpError(404, 'document not found');
+      const s = await sessionOf(req);
+      if (!(await accounts.accessFor(docId, s?.sessionId ?? null))) {
+        throw new HttpError(404, 'document not found');
+      }
+      const last = (await deps.history.lastSeq(docId)) ?? 0;
+      if (hv[2] === undefined) {
+        return send(res, 200, { latestSeq: last, versions: await deps.history.timeline(docId) });
+      }
+      const seq = Number(hv[2]);
+      if (seq > last) throw new HttpError(404, 'no such version');
+      return send(res, 200, { seq, text: (await deps.history.replicaAt(docId, seq)).text() });
+    }
+
+    const rv = /^\/api\/docs\/([^/]+)\/restore$/.exec(pathname);
+    if (rv && method === 'POST') {
+      checkCsrf(req);
+      const body = await readJson(req);
+      exactKeys(body, ['seq']);
+      const docId = (rv[1] as string).toLowerCase();
+      if (!isUuid(docId)) throw new HttpError(404, 'document not found');
+      const s = await sessionOf(req);
+      const access = await accounts.accessFor(docId, s?.sessionId ?? null);
+      if (!access) throw new HttpError(404, 'document not found');
+      if (!canEdit(access.role)) throw new HttpError(403, 'only editors can restore a version');
+      const seq = body.seq;
+      const last = (await deps.history.lastSeq(docId)) ?? 0;
+      if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 || seq > last) {
+        throw new HttpError(400, `seq must be an integer between 0 and ${last}`);
+      }
+      const result = await deps.restore(docId, seq);
+      if (result.status === 'doc-full') {
+        throw new HttpError(409, 'the document reached its maximum size while restoring');
+      }
+      return send(res, 200, { ops: result.ops });
     }
 
     const m = /^\/api\/docs\/([^/]+)\/(members|link-access|title|owner)$/.exec(pathname);

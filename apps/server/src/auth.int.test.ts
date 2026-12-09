@@ -896,3 +896,115 @@ describe('search my documents', () => {
     ).toBe(0);
   });
 });
+
+describe('version history', () => {
+  /** Types text at the end through a socket and waits until it is stored. */
+  async function type(c: TestClient, r: Rga, text: string, seen: number) {
+    for (const ch of text) c.send(r.localInsert(r.visibleLength, ch));
+    await c.waitForSeen(seen);
+  }
+  const getJson = async <T>(b: Browser, path: string) => {
+    const res = await b.fetch(path);
+    return { status: res.status, body: (await res.json()) as T };
+  };
+
+  it('groups edits into versions and rebuilds the exact text of any version', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const doc = await newDoc(alice);
+    const c = await alice.join(st, doc);
+    const r = new Rga(c.clientId);
+    await type(c, r, 'ab😀', 3);
+    // Pretend the first session happened an hour ago, then keep typing.
+    await st.s.pool.query(
+      `UPDATE operations SET created_at = now() - interval '1 hour' WHERE doc_id = $1`,
+      [doc],
+    );
+    await type(c, r, 'cd', 5);
+
+    const t = await getJson<{ latestSeq: number; versions: { seq: number; ops: number }[] }>(
+      alice,
+      `/api/docs/${doc}/history`,
+    );
+    expect(t.status).toBe(200);
+    expect(t.body.latestSeq).toBe(5);
+    expect(t.body.versions.map((v) => [v.seq, v.ops])).toEqual([
+      [5, 2],
+      [3, 3],
+    ]);
+    for (const [seq, text] of [
+      [0, ''],
+      [2, 'ab'],
+      [3, 'ab😀'],
+      [5, 'ab😀cd'],
+    ] as const) {
+      const v = await getJson<{ text: string }>(alice, `/api/docs/${doc}/history/${seq}`);
+      expect(v.body.text).toBe(text);
+    }
+    expect((await alice.fetch(`/api/docs/${doc}/history/6`)).status).toBe(404);
+  });
+
+  it('restores a version as new edits that everyone receives, keeping the history', async () => {
+    const st = await stack({}, undefined);
+    const alice = await signedIn(st, email());
+    const bobEmail = email();
+    const bob = await signedIn(st, bobEmail);
+    const doc = await newDoc(alice);
+    await alice.json(`/api/docs/${doc}/members`, 'PUT', { email: bobEmail, role: 'editor' });
+    const a = await alice.join(st, doc);
+    const ra = new Rga(a.clientId);
+    await type(a, ra, 'first draft', 11);
+    a.send(ra.localDelete(0));
+    a.send(ra.localDelete(0)); // "rst draft"
+    await type(a, ra, ' v2', 16);
+    const watcher = await bob.join(st, doc);
+
+    const res = await bob.json(`/api/docs/${doc}/restore`, 'POST', { seq: 11 });
+    expect(res.status).toBe(200);
+    const { ops } = (await res.json()) as { ops: number };
+    expect(ops).toBeGreaterThan(0);
+    await watcher.waitForSeen(16 + ops);
+    expect(watcher.replicaText()).toBe('first draft');
+    // The old state is still there: restoring added history, it did not rewrite it.
+    const v16 = (await (await alice.fetch(`/api/docs/${doc}/history/16`)).json()) as {
+      text: string;
+    };
+    expect(v16.text).toBe('rst draft v2');
+    const latest = (await (await alice.fetch(`/api/docs/${doc}/history/${16 + ops}`)).json()) as {
+      text: string;
+    };
+    expect(latest.text).toBe('first draft');
+  });
+
+  it('lets only editors restore; others with access may look; strangers get 404', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const viewerEmail = email();
+    const viewer = await signedIn(st, viewerEmail);
+    const stranger = await signedIn(st, email());
+    const doc = await newDoc(alice);
+    await alice.json(`/api/docs/${doc}/members`, 'PUT', { email: viewerEmail, role: 'viewer' });
+    const c = await alice.join(st, doc);
+    await type(c, new Rga(c.clientId), 'hi', 2);
+
+    expect((await viewer.fetch(`/api/docs/${doc}/history`)).status).toBe(200);
+    expect((await viewer.json(`/api/docs/${doc}/restore`, 'POST', { seq: 0 })).status).toBe(403);
+    expect((await stranger.fetch(`/api/docs/${doc}/history`)).status).toBe(404);
+    expect((await stranger.fetch(`/api/docs/${doc}/history/1`)).status).toBe(404);
+    expect((await stranger.json(`/api/docs/${doc}/restore`, 'POST', { seq: 0 })).status).toBe(404);
+    // Anonymous users with a view link can look but not restore.
+    await alice.json(`/api/docs/${doc}/link-access`, 'PUT', { linkAccess: 'view' });
+    const anon = new Browser(st.base);
+    expect((await anon.fetch(`/api/docs/${doc}/history/1`)).status).toBe(200);
+    expect((await anon.json(`/api/docs/${doc}/restore`, 'POST', { seq: 0 })).status).toBe(403);
+    // Validation and CSRF.
+    const post = (body: unknown, headers?: Record<string, string>) =>
+      alice.json(`/api/docs/${doc}/restore`, 'POST', body, headers);
+    expect((await post({ seq: 3 })).status).toBe(400);
+    expect((await post({ seq: -1 })).status).toBe(400);
+    expect((await post({ seq: '1' })).status).toBe(400);
+    expect((await post({ seq: 1, x: 1 })).status).toBe(400);
+    expect((await post({ seq: 1 }, { Origin: 'https://evil.example' })).status).toBe(403);
+    expect((await post({ seq: 0 })).status).toBe(200); // restoring the empty start is allowed
+  });
+});
