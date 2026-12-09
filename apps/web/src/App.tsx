@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, createApi, type Api, type Me } from './api.js';
 import { CursorOverlay, PresenceList } from './CursorOverlay.js';
 import { DocumentList } from './DocumentList.js';
+import { HistoryPanel } from './HistoryPanel.js';
 import { googleIdToken, signInErrorMessage } from './firebase.js';
 import { ShareDialog } from './ShareDialog.js';
 import type { PeerCursor } from './presence.js';
@@ -124,6 +125,7 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -240,6 +242,9 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
           <option value="txt">as .txt</option>
           <option value="md">as .md</option>
         </select>
+        <button type="button" onClick={() => setShowHistory(true)}>
+          History
+        </button>
         <button type="button" onClick={() => void copyLink()}>
           {copied ? 'Link copied' : 'Copy link'}
         </button>
@@ -312,6 +317,14 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
         </span>
       </footer>
       {sharing && <ShareDialog api={api} doc={doc} onClose={() => setSharing(false)} />}
+      {showHistory && (
+        <HistoryPanel
+          api={api}
+          doc={doc}
+          canRestore={role === 'owner' || role === 'editor'}
+          onClose={() => setShowHistory(false)}
+        />
+      )}
     </main>
   );
 }

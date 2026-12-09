@@ -20,3 +20,5 @@ export type {
   RgaOptions,
   RgaSnapshot,
 } from './rga.js';
+export { applyTextChange, diffText } from './diff.js';
+export type { TextChange } from './diff.js';

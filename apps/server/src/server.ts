@@ -1,6 +1,6 @@
 import { STATUS_CODES, createServer, type IncomingMessage, type Server } from 'node:http';
 import type { Duplex } from 'node:stream';
-import type { Id, Op } from '@syncpad/crdt';
+import { applyTextChange, diffText, type Id, type Op } from '@syncpad/crdt';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { canEdit, type Access, type Accounts, type Role } from './accounts.js';
 import { SESSION_COOKIE, createApi, parseCookies } from './api.js';
@@ -9,6 +9,7 @@ import type { Config } from './config.js';
 import { ConnectionCounter, SlidingWindowCounter, TokenBucket } from './limits.js';
 import { errorFields, type Logger } from './logger.js';
 import { ProtocolError, isUuid, parseClientMessage, type ErrorCode } from './protocol.js';
+import type { History } from './history.js';
 import type { Snapshots } from './snapshots.js';
 import type { StoredOp, Store } from './store.js';
 
@@ -57,6 +58,8 @@ interface Room {
   pending: number;
 }
 
+export type RestoreResult = { status: 'ok' | 'doc-full'; ops: number };
+
 export interface SyncServer {
   readonly http: Server;
   /** Stops accepting, closes sockets with 1001, drains in-flight ops. Does not end the pool. */
@@ -83,6 +86,7 @@ export function createSyncServer(
   store: Store,
   accounts: Accounts,
   snapshots: Snapshots,
+  history: History,
   log: Logger,
 ): SyncServer {
   const ipConns = new ConnectionCounter(config.maxConnectionsPerIp);
@@ -109,6 +113,8 @@ export function createSyncServer(
     broadcastTitle,
     closeDocument,
     refreshSnapshot: (docId) => snapshots.refresh(docId),
+    history,
+    restore,
   });
 
   const http = createServer((req, res) => {
@@ -394,6 +400,46 @@ export function createSyncServer(
     conn.canRename = access.canRename;
     send(conn, { type: 'access', ...access });
     await sendHistory(conn, docId, since);
+  }
+
+  /**
+   * Restores the text of version `seq` by applying the difference to the current text as
+   * ordinary edits (so the restore itself becomes part of the history). It runs in the
+   * document's op queue, so it never interleaves with live edits; each op is broadcast.
+   */
+  function restore(docId: string, seq: number): Promise<RestoreResult> {
+    const room = roomFor(docId);
+    room.pending++;
+    const job = room.chain.then(async (): Promise<RestoreResult> => {
+      const last = (await history.lastSeq(docId)) ?? 0;
+      const target = (await history.replicaAt(docId, seq)).text();
+      const current = await history.replicaAt(docId, last);
+      const ops = applyTextChange(current, diffText(current.text(), target));
+      let stored = 0;
+      for (const op of ops) {
+        const result = await store.append(docId, op, () => true, null);
+        if (result.status === 'stored') {
+          broadcast(room, { seq: result.seq, op });
+          snapshots.afterStore(docId, result.seq);
+          stored++;
+        } else if (result.status === 'doc-full') {
+          return { status: 'doc-full', ops: stored };
+        } else if (result.status !== 'duplicate') {
+          throw new Error(`restore op was not stored: ${result.status}`);
+        }
+      }
+      return { status: 'ok', ops: stored };
+    });
+    room.chain = job
+      .then(
+        () => undefined,
+        (err: unknown) => log.error('restore failed', errorFields(err)),
+      )
+      .finally(() => {
+        room.pending--;
+        dropRoomIfIdle(docId);
+      });
+    return job;
   }
 
   /** Closes every socket of a deleted document; marking them closing also stops queued ops. */

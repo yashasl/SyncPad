@@ -39,6 +39,12 @@ export interface SearchResult {
   snippet: string | null;
 }
 
+export interface Version {
+  seq: number;
+  at: string;
+  ops: number;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -79,6 +85,18 @@ export function createApi(fetchImpl: Fetch = (...args) => fetch(...args)) {
       call<{ id: string; characters: number }>('POST', '/api/import', { title, text }),
     search: (q: string) =>
       call<{ results: SearchResult[] }>('GET', `/api/search?q=${encodeURIComponent(q)}`),
+    history: (doc: string) =>
+      call<{ latestSeq: number; versions: Version[] }>(
+        'GET',
+        `/api/docs/${encodeURIComponent(doc)}/history`,
+      ),
+    version: (doc: string, seq: number) =>
+      call<{ seq: number; text: string }>(
+        'GET',
+        `/api/docs/${encodeURIComponent(doc)}/history/${seq}`,
+      ),
+    restore: (doc: string, seq: number) =>
+      call<{ ops: number }>('POST', `/api/docs/${encodeURIComponent(doc)}/restore`, { seq }),
     listDocs: () => call<{ documents: DocumentSummary[] }>('GET', '/api/docs'),
     setTitle: (doc: string, title: string) =>
       call<{ title: string }>('PUT', `/api/docs/${encodeURIComponent(doc)}/title`, { title }),

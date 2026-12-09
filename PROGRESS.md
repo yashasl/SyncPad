@@ -839,3 +839,21 @@ is now checked by its own exit code.
 - `npm run bench` (100k characters): load by replaying ops 424 ms vs from snapshot incl.
   `JSON.parse` 152 ms (2.8×; snapshot JSON 1.5 MB instead of 100 000 op messages).
 - Docker: migrations 004 and 005 applied to the existing volume; `SMOKE OK`, `AUTH SMOKE OK`.
+
+## After v0.4.0 — feature 1: version history (2026-12-09)
+
+- Refactor: `diffText` and a new `applyTextChange(rga, change)` moved to `@syncpad/crdt`
+  (`diff.ts`) so the browser and the server restore use the same tested code; the web module
+  re-exports `diffText`, and its existing tests still cover it.
+- Server `history.ts`: timeline via SQL window functions (a pause > 120 s starts a new
+  version; newest first, max 200); `replicaAt(seq)` rebuilds the exact state from the latest
+  snapshot when it is not newer than `seq`, otherwise from the beginning.
+- API: `GET /api/docs/:id/history`, `GET /api/docs/:id/history/:seq`,
+  `POST /api/docs/:id/restore {seq}`. Restore runs in the document's op queue: it computes
+  the diff from the current text to the target and stores/broadcasts it as ordinary ops from
+  a fresh client id (through the WebSocket it would hit the 50 ops/s socket limit).
+- Web: "History" button → timeline, read-only preview, "Restore this version" for editors.
+- Gate: integration 94/94 (4 new: grouping and exact texts incl. emoji; restore converges
+  for another member and keeps the old versions; permissions/CSRF/validation; history and
+  restore with a newer snapshot). Mutation: using the snapshot even when newer than the
+  requested version → the snapshot-history test fails (restored). Web 77; lint exit 0.
