@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatStats, matchesTitle, textStats } from './stats.js';
+import { filterByTitle, formatStats, matchesTitle, textStats } from './stats.js';
 
 describe('textStats', () => {
   it.each([
@@ -25,5 +25,19 @@ describe('matchesTitle', () => {
     expect(matchesTitle('Project Plan', 'notes')).toBe(false);
     expect(matchesTitle('', 'untit')).toBe(true);
     expect(matchesTitle('Anything', '  ')).toBe(true);
+  });
+});
+
+describe('filterByTitle', () => {
+  const docs = [{ title: 'Plan' }, { title: '' }, { title: 'Notes' }];
+  it('keeps matching items in order and returns [] when nothing matches (issue #4)', () => {
+    expect(filterByTitle(docs, 'n')).toEqual([
+      { title: 'Plan' },
+      { title: '' },
+      { title: 'Notes' },
+    ]);
+    expect(filterByTitle(docs, 'not')).toEqual([{ title: 'Notes' }]);
+    expect(filterByTitle(docs, 'zzz')).toEqual([]);
+    expect(filterByTitle([], '')).toEqual([]);
   });
 });
