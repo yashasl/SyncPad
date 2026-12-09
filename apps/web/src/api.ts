@@ -65,6 +65,8 @@ export function createApi(fetchImpl: Fetch = (...args) => fetch(...args)) {
       }),
     logout: () => call<void>('POST', '/api/logout', {}),
     createDoc: () => call<{ id: string }>('POST', '/api/docs', {}),
+    importDoc: (title: string, text: string) =>
+      call<{ id: string; characters: number }>('POST', '/api/import', { title, text }),
     listDocs: () => call<{ documents: DocumentSummary[] }>('GET', '/api/docs'),
     setTitle: (doc: string, title: string) =>
       call<{ title: string }>('PUT', `/api/docs/${encodeURIComponent(doc)}/title`, { title }),

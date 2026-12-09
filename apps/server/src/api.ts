@@ -15,6 +15,18 @@ import { isUuid } from './protocol.js';
 
 export const SESSION_COOKIE = 'syncpad_session';
 const MAX_BODY_BYTES = 16 * 1024;
+/** Only POST /api/import accepts a larger body (nginx allows the same for that path). */
+const MAX_IMPORT_BODY_BYTES = 256 * 1024;
+export const MAX_IMPORT_CHARACTERS = 50_000;
+
+const isControl = (ch: string) => {
+  const c = ch.codePointAt(0) ?? 0;
+  return c < 0x20 || c === 0x7f;
+};
+
+/** True if the string has a lone (unpaired) surrogate. */
+const hasLoneSurrogate = (s: string) =>
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
 
 export function parseCookies(header: string | undefined): Map<string, string> {
   const out = new Map<string, string>();
@@ -99,12 +111,28 @@ export function createApi(deps: ApiDeps) {
       throw new HttpError(415, 'content-type must be application/json');
   }
 
-  async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  /** Trimmed title; at most MAX_TITLE_LENGTH code points and no control characters. */
+  function parseTitle(value: unknown): string {
+    if (typeof value !== 'string') throw new HttpError(400, 'title must be a string');
+    const title = value.trim();
+    if ([...title].length > MAX_TITLE_LENGTH) {
+      throw new HttpError(400, `title must be at most ${MAX_TITLE_LENGTH} characters`);
+    }
+    if ([...title].some(isControl)) {
+      throw new HttpError(400, 'title must not contain control characters');
+    }
+    return title;
+  }
+
+  async function readJson(
+    req: IncomingMessage,
+    maxBytes = MAX_BODY_BYTES,
+  ): Promise<Record<string, unknown>> {
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of req as AsyncIterable<Buffer>) {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) throw new HttpError(413, 'request body too large');
+      if (size > maxBytes) throw new HttpError(413, 'request body too large');
       chunks.push(chunk);
     }
     let v: unknown;
@@ -216,6 +244,31 @@ export function createApi(deps: ApiDeps) {
       return send(res, 200, { documents: await accounts.listDocuments(s.user.id) });
     }
 
+    // Creates a private document from a text file in one transaction (sending the text over
+    // the WebSocket would run into the per-socket op rate limit).
+    if (pathname === '/api/import' && method === 'POST') {
+      checkCsrf(req);
+      const body = await readJson(req, MAX_IMPORT_BODY_BYTES);
+      exactKeys(body, ['title', 'text']);
+      const s = await requireSession(req);
+      const title = parseTitle(body.title);
+      if (typeof body.text !== 'string') throw new HttpError(400, 'text must be a string');
+      if (hasLoneSurrogate(body.text)) {
+        throw new HttpError(400, 'text is not valid Unicode (broken emoji)');
+      }
+      const text = body.text.replace(/\r\n?/g, '\n');
+      const chars = [...text];
+      if (chars.length > MAX_IMPORT_CHARACTERS) {
+        throw new HttpError(413, `files can have at most ${MAX_IMPORT_CHARACTERS} characters`);
+      }
+      const ip = deps.clientIp(req);
+      if (!deps.newDocs.allowed(ip)) throw new HttpError(429, 'too many new documents');
+      const id = randomUUID();
+      await accounts.importDocument(id, s.user.id, title, chars);
+      deps.newDocs.record(ip);
+      return send(res, 201, { id, characters: chars.length });
+    }
+
     if (pathname === '/api/docs' && method === 'POST') {
       checkCsrf(req);
       exactKeys(await readJson(req), []);
@@ -267,18 +320,7 @@ export function createApi(deps: ApiDeps) {
         // Owners and editors (members) may rename; anyone else sees "not found" (no IDOR leak).
         const role = await accounts.memberRole(docId, s.user.id);
         if (role !== 'owner' && role !== 'editor') throw new HttpError(404, 'document not found');
-        const title = typeof body.title === 'string' ? body.title.trim() : null;
-        if (title === null) throw new HttpError(400, 'title must be a string');
-        if ([...title].length > MAX_TITLE_LENGTH) {
-          throw new HttpError(400, `title must be at most ${MAX_TITLE_LENGTH} characters`);
-        }
-        const isControl = (ch: string) => {
-          const c = ch.codePointAt(0) ?? 0;
-          return c < 0x20 || c === 0x7f;
-        };
-        if ([...title].some(isControl)) {
-          throw new HttpError(400, 'title must not contain control characters');
-        }
+        const title = parseTitle(body.title);
         await accounts.setTitle(docId, title);
         deps.broadcastTitle(docId, title);
         return send(res, 200, { title });

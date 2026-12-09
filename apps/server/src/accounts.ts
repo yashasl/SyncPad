@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 
 export type Role = 'owner' | 'editor' | 'viewer';
@@ -193,6 +193,55 @@ export class Accounts {
 
   async setTitle(docId: string, title: string): Promise<void> {
     await this.pool.query('UPDATE documents SET title = $2 WHERE id = $1', [docId, title]);
+  }
+
+  /**
+   * Creates a private document owned by `userId` whose text is `chars` (one code point each),
+   * stored as a chain of ordinary insert ops from a fresh client id, so clients load it like
+   * any other document. Everything happens in one transaction.
+   */
+  async importDocument(docId: string, userId: string, title: string, chars: string[]) {
+    const writer = randomUUID();
+    const seqs: number[] = [];
+    const keys: string[] = [];
+    const ops: string[] = [];
+    chars.forEach((ch, i) => {
+      const op = {
+        t: 'ins',
+        id: { c: writer, n: i + 1 },
+        parent: i === 0 ? { c: '', n: 0 } : { c: writer, n: i },
+        ch,
+      };
+      seqs.push(i + 1);
+      keys.push(`ins:${writer}:${i + 1}`);
+      ops.push(JSON.stringify(op));
+    });
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO documents (id, link_access, title, last_seq, op_count)
+         VALUES ($1, 'none', $2, $3, $4)`,
+        [docId, title, chars.length, chars.length],
+      );
+      await client.query(
+        `INSERT INTO document_members (doc_id, user_id, role) VALUES ($1, $2, 'owner')`,
+        [docId, userId],
+      );
+      if (chars.length > 0) {
+        await client.query(
+          `INSERT INTO operations (doc_id, seq, op_key, op)
+           SELECT $1, s, k, o::jsonb FROM unnest($2::bigint[], $3::text[], $4::text[]) AS t(s, k, o)`,
+          [docId, seqs, keys, ops],
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   /** Creates a private document owned by `userId`. */

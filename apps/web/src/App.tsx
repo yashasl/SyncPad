@@ -5,6 +5,7 @@ import { DocumentList } from './DocumentList.js';
 import { googleIdToken, signInErrorMessage } from './firebase.js';
 import { ShareDialog } from './ShareDialog.js';
 import type { PeerCursor } from './presence.js';
+import { downloadText, exportFileName, type ExportFormat } from './files.js';
 import { formatStats, textStats } from './stats.js';
 import { SyncClient, type Role, type Status } from './sync.js';
 
@@ -227,6 +228,18 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
         <span className="pending" title="Local edits not yet confirmed by the server">
           {pending} pending
         </span>
+        <select
+          aria-label="Download"
+          value=""
+          onChange={(e) => {
+            const format = e.target.value as ExportFormat;
+            if (format) downloadText(exportFileName(title, doc, format), text, format);
+          }}
+        >
+          <option value="">Download…</option>
+          <option value="txt">as .txt</option>
+          <option value="md">as .md</option>
+        </select>
         <button type="button" onClick={() => void copyLink()}>
           {copied ? 'Link copied' : 'Copy link'}
         </button>

@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Api, DocumentSummary, Me } from './api.js';
+import { MAX_IMPORT_CHARACTERS, titleFromFileName } from './files.js';
 import { matchesTitle } from './stats.js';
 
 const ROLE_LABEL = { owner: 'Owner', editor: 'Editor', viewer: 'Viewer' } as const;
@@ -35,6 +36,8 @@ interface Props {
 export function DocumentList({ api, account }: Props) {
   const [docs, setDocs] = useState<DocumentSummary[] | null>(null);
   const [query, setQuery] = useState('');
+  const [importing, setImporting] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -44,6 +47,24 @@ export function DocumentList({ api, account }: Props) {
       (err: Error) => setError(err.message),
     );
   }, [api]);
+
+  async function importFile(file: File) {
+    setError(null);
+    setImporting(true);
+    try {
+      const text = await file.text();
+      if ([...text].length > MAX_IMPORT_CHARACTERS) {
+        throw new Error(
+          `Files can have at most ${MAX_IMPORT_CHARACTERS.toLocaleString()} characters.`,
+        );
+      }
+      const { id } = await api.importDoc(titleFromFileName(file.name), text);
+      window.location.assign(`/?doc=${id}`);
+    } catch (err) {
+      setError((err as Error).message);
+      setImporting(false);
+    }
+  }
 
   async function create() {
     try {
@@ -61,6 +82,20 @@ export function DocumentList({ api, account }: Props) {
         <button type="button" onClick={() => void create()}>
           New private doc
         </button>
+        <button type="button" disabled={importing} onClick={() => fileInput.current?.click()}>
+          {importing ? 'Importing…' : 'Import file'}
+        </button>
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".txt,.md,.markdown,text/plain,text/markdown"
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) void importFile(file);
+          }}
+        />
         {account}
       </header>
       <div className="list-head">

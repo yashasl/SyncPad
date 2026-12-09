@@ -752,3 +752,29 @@ several characters; concurrent edits can separate them, but the text stays valid
 - The cursor overlay's pixel alignment was not checked in a browser in this session (no
   browser automation available); unusual fonts or zoom levels may offset carets slightly.
 - Presence is per server process (single instance assumed, like rate limits).
+
+## After v0.4.0 — features 8a and 5 (2026-12-09; no version tag, per user)
+
+**8a. Stats and title filter**: editor footer shows word and character counts (code points,
+so an emoji is one character); "My documents" has a title filter. `stats.test.ts` (8 tests).
+Process error: commit `1a31582` was made with an ESLint error because lint ran as
+`npm run lint | tail -1`, which reports `tail`'s exit code; fixed in the next commit, and lint
+is now checked by its own exit code.
+
+**5. Export and import**
+
+- Export (browser only): "Download… as .txt / .md", file name from the title with unsafe
+  characters removed (`files.ts`, tested).
+- Import: `POST /api/import {title, text}` creates a private, owned document and stores the
+  text as a chain of normal insert ops from a fresh client id in one transaction
+  (`unnest` bulk insert). Through the WebSocket a large file would hit the 50 ops/s socket
+  limit. Validation: CSRF, signed-in, exact keys, title rules shared with rename
+  (`parseTitle`), no lone surrogates, CRLF/CR → LF, at most 50 000 characters, new-document
+  quota per IP. Only this route has a larger body limit (256 KB, nginx `location =
+/api/import` and server); other routes keep 16 KB (tested).
+- Bug found by the tests: the first version returned 500 — reproduced directly against
+  Postgres as `inconsistent types deduced for parameter $3` (one parameter used for a bigint
+  and an int column); fixed with separate parameters.
+- Gate: integration 82/82 (4 new: exact round-trip incl. emoji and CRLF, empty file,
+  validation incl. 50 000-emoji file accepted and 50 001 rejected, small limit elsewhere);
+  web 72; lint exit 0; typecheck 0.
