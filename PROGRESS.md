@@ -857,3 +857,25 @@ is now checked by its own exit code.
   for another member and keeps the old versions; permissions/CSRF/validation; history and
   restore with a newer snapshot). Mutation: using the snapshot even when newer than the
   requested version → the snapshot-history test fails (restored). Web 77; lint exit 0.
+
+## After v0.4.0 — feature 2: collaborative undo / redo (2026-12-09)
+
+- CRDT: `insertAfter(id, ch)` (insert right after a character even if it is deleted),
+  `deleteById(id)` and `charOf(id)`. No protocol or op-format change: undo produces ordinary
+  ins/del ops.
+- `SyncClient.undo()/redo()`: each local edit is recorded with the characters it touched;
+  edits of the same kind within 500 ms form one step (clock injectable for tests); a new edit
+  clears redo; max 200 steps. Undoing an insert deletes those characters if still visible;
+  undoing a delete re-inserts each character right after its own tombstone, so it returns to
+  its original place even after concurrent edits. Only the user's own edits are undone.
+  Viewers and IME composition are ignored.
+- Web: Ctrl/Cmd+Z, Ctrl+Shift+Z / Ctrl+Y, the browser's `historyUndo`/`historyRedo`
+  (Edit/context menu) and Undo/Redo buttons all go to the collaborative undo (the native
+  textarea undo would replay stale text over collaborators' edits).
+- Bugs found by the tests: the caret after an undo was measured while characters were still
+  being re-inserted (ended at 3 instead of 5); now measured after the whole step. Also fixed a
+  `beforeinput` effect that had inherited a `[title]` dependency list.
+- Gate: crdt 66 (3 new), web 83 (6 new: typing as one step, steps after a pause, others'
+  edits untouched, deleted text restored in place after concurrent edits incl. redo/undo
+  again, text already deleted by someone else skipped, ops sent + viewer no-op). Mutation:
+  re-inserting at the document start instead of after the tombstone → that test fails.

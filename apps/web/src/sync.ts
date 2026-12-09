@@ -45,6 +45,9 @@ export interface SyncState {
   canRename: boolean;
   /** Other people in the document, with carets resolved to offsets in `text`. */
   peers: PeerCursor[];
+  /** Whether undo / redo of this user's own edits is possible. */
+  canUndo: boolean;
+  canRedo: boolean;
 }
 
 /** The subset of the browser WebSocket API used here. */
@@ -72,6 +75,8 @@ export interface SyncClientOptions {
   clearTimer?: (handle: unknown) => void;
   backoffBaseMs?: number;
   backoffMaxMs?: number;
+  /** Clock for grouping typing into undo steps (tests inject one). */
+  now?: () => number;
 }
 
 type ServerMessage =
@@ -91,6 +96,16 @@ interface WirePeer {
   start: Id | null;
   end: Id | null;
 }
+
+/** One undoable op and the character it inserted or deleted. */
+interface UndoEntry {
+  op: Op;
+  ch: string;
+}
+
+/** Edits closer together than this (and of the same kind) are undone as one step. */
+const UNDO_GROUP_MS = 500;
+const MAX_UNDO_STEPS = 200;
 
 /** Cursor updates are sent at most this often. */
 const CURSOR_INTERVAL_MS = 100;
@@ -123,6 +138,9 @@ export class SyncClient {
   private cursorTimer: unknown = null;
   private sentCursor = '';
   private wantedCursor: { start: Id; end: Id } | null = null;
+  private readonly undoStack: UndoEntry[][] = [];
+  private readonly redoStack: UndoEntry[][] = [];
+  private lastEditAt = -Infinity;
 
   constructor(options: SyncClientOptions) {
     this.opts = {
@@ -237,6 +255,74 @@ export class SyncClient {
       this.sendOp(op);
     }
     this.selection = selection;
+    this.recordUndo(ops);
+  }
+
+  /**
+   * Remembers a local edit for undo. Quick consecutive edits of the same kind (typing, or
+   * deleting) become one step; any new edit clears the redo stack.
+   */
+  private recordUndo(ops: Op[]): void {
+    if (ops.length === 0) return;
+    const entries = ops.map((op) => ({
+      op,
+      ch: op.t === 'ins' ? op.ch : (this.rga.charOf(op.id) ?? ''),
+    }));
+    const now = (this.opts.now ?? Date.now)();
+    const top = this.undoStack.at(-1);
+    const kind = (g: UndoEntry[]) =>
+      g.every((e) => e.op.t === 'ins') ? 'ins' : g.every((e) => e.op.t === 'del') ? 'del' : 'mixed';
+    if (
+      top &&
+      now - this.lastEditAt < UNDO_GROUP_MS &&
+      kind(top) !== 'mixed' &&
+      kind(top) === kind(entries)
+    ) {
+      top.push(...entries);
+    } else {
+      this.undoStack.push(entries);
+      if (this.undoStack.length > MAX_UNDO_STEPS) this.undoStack.shift();
+    }
+    this.lastEditAt = now;
+    this.redoStack.length = 0;
+  }
+
+  /** Undoes this user's last edit only; collaborators' edits are never touched. */
+  undo(): boolean {
+    return this.step(this.undoStack, this.redoStack);
+  }
+
+  redo(): boolean {
+    return this.step(this.redoStack, this.undoStack);
+  }
+
+  private step(from: UndoEntry[][], to: UndoEntry[][]): boolean {
+    if (this.composing || this.role === 'viewer') return false;
+    const group = from.pop();
+    if (!group) return false;
+    const done: UndoEntry[] = [];
+    // Reverse order: the last change is undone first.
+    for (const { op, ch } of [...group].reverse()) {
+      let inverse: Op | null;
+      if (op.t === 'ins') {
+        // Typed text: remove it, unless someone already deleted it.
+        inverse = this.rga.deleteById(op.id);
+      } else {
+        // Deleted text: put it back right after its own tombstone, i.e. where it was.
+        inverse = this.rga.insertAfter(op.id, ch);
+      }
+      if (inverse === null) continue;
+      done.push({ op: inverse, ch });
+      this.outbox.push(inverse);
+      this.sendOp(inverse);
+    }
+    // Measured after the whole step, so earlier positions are not shifted by later inserts.
+    const caret = Math.max(-1, ...done.map((e) => this.rga.visibleCountThrough(e.op.id)));
+    if (done.length > 0) to.push(done.reverse());
+    this.lastEditAt = -Infinity; // the next typing starts a new step
+    if (caret >= 0) this.selection = { start: caret, end: caret };
+    this.emit();
+    return true;
   }
 
   private sendOp(op: Op): void {
@@ -420,6 +506,8 @@ export class SyncClient {
       title: this.title,
       canRename: this.canRename,
       peers: this.resolvedPeers(),
+      canUndo: this.undoStack.length > 0 && this.role !== 'viewer',
+      canRedo: this.redoStack.length > 0 && this.role !== 'viewer',
     });
   }
 }
