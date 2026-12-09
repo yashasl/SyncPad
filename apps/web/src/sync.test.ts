@@ -1,5 +1,5 @@
 import { ROOT, Rga, type Op, type RgaSnapshot } from '@syncpad/crdt';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SyncClient, diffText, type SocketLike, type SyncState } from './sync.js';
 
 class FakeSocket implements SocketLike {
@@ -515,5 +515,120 @@ describe('snapshots', () => {
     expect(state().text).toContain('hi');
     expect(state().text).toContain('abc');
     expect(client.pending).toBe(2);
+  });
+});
+
+describe('collaborative undo / redo', () => {
+  let clock = 0;
+  let u: SyncClient;
+  let sock: FakeSocket;
+  let ustate: SyncState;
+
+  /** A client with an injected clock; type() simulates typing at the caret. */
+  beforeEach(() => {
+    clock = 1000;
+    u = new SyncClient({
+      url: 'ws://test/ws?doc=x',
+      clientId: CLIENT,
+      createSocket: (url) => {
+        sock = new FakeSocket(url);
+        return sock;
+      },
+      onChange: (s) => {
+        ustate = s;
+      },
+      getSelection: () => ustate?.selection ?? { start: 0, end: 0 },
+      setTimer: () => 0,
+      clearTimer: () => undefined,
+      now: () => clock,
+    });
+    u.start();
+    sock.open();
+    sock.receive({ type: 'access', role: 'editor' });
+  });
+
+  const type = (text: string, ms = 50) => {
+    clock += ms;
+    u.localChange(text, { start: text.length, end: text.length });
+  };
+  const remote = new Map<string, Rga>();
+  /** Applies an edit made by another person (its ops come from the server). */
+  const fromOther = (edit: (r: Rga) => Op[]) => {
+    let r = remote.get('o');
+    if (!r) {
+      r = new Rga(OTHER);
+      remote.set('o', r);
+    }
+    for (const op of opsSent(sock)) r.apply(op);
+    for (const op of edit(r)) sock.receive({ type: 'op', seq: 1, op });
+  };
+  afterEach(() => remote.clear());
+
+  it('undoes and redoes typing as one step', () => {
+    for (const t of ['h', 'he', 'hel', 'hell', 'hello']) type(t);
+    expect(ustate.canUndo).toBe(true);
+    expect(u.undo()).toBe(true);
+    expect(ustate.text).toBe('');
+    expect(ustate.canRedo).toBe(true);
+    u.redo();
+    expect(ustate.text).toBe('hello');
+  });
+
+  it('separates steps after a pause, and a new edit clears redo', () => {
+    type('one');
+    type('one two', 2000);
+    u.undo();
+    expect(ustate.text).toBe('one');
+    type('one!', 2000);
+    expect(ustate.canRedo).toBe(false);
+    expect(u.redo()).toBe(false);
+  });
+
+  it('only undoes my own edits while others keep theirs', () => {
+    type('abc');
+    fromOther((r) => [r.localInsert(0, 'X'), r.localInsert(4, 'Y')]);
+    expect(ustate.text).toBe('XabcY');
+    u.undo();
+    expect(ustate.text).toBe('XY');
+    u.redo();
+    expect(ustate.text).toBe('XabcY');
+  });
+
+  it('puts deleted text back exactly where it was, even after concurrent edits', () => {
+    fromOther((r) => [...'hello'].map((ch, i) => r.localInsert(i, ch)));
+    clock += 2000;
+    u.localChange('ho', { start: 1, end: 1 }); // I delete "ell" (someone else's text)
+    fromOther((r) => [r.localInsert(1, '>'), r.localInsert(r.visibleLength, '!')]);
+    expect(ustate.text).toBe('h>o!');
+    u.undo();
+    expect(ustate.text).toBe('h>ello!');
+    expect(ustate.selection).toEqual({ start: 5, end: 5 }); // after the restored text
+    u.redo();
+    expect(ustate.text).toBe('h>o!');
+    u.undo();
+    expect(ustate.text).toBe('h>ello!');
+  });
+
+  it('skips text that someone else already deleted', () => {
+    type('abc');
+    fromOther((r) => [r.localDelete(1)]); // they delete my "b"
+    u.undo();
+    expect(ustate.text).toBe('');
+    u.redo();
+    expect(ustate.text).toBe('ac'); // "b" was removed by them, not by my undo
+  });
+
+  it('sends undo and redo as ordinary ops and does nothing for viewers', () => {
+    type('hi');
+    const before = opsSent(sock).length;
+    u.undo();
+    expect(
+      opsSent(sock)
+        .slice(before)
+        .map((o) => o.t),
+    ).toEqual(['del', 'del']);
+    sock.receive({ type: 'access', role: 'viewer' });
+    expect(ustate.canRedo).toBe(false);
+    expect(u.redo()).toBe(false);
   });
 });

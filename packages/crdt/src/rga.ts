@@ -253,6 +253,41 @@ export class Rga {
     return op;
   }
 
+  /**
+   * Inserts ch right after the character `after` (ROOT = document start), even if that
+   * character is deleted. Used by undo to put text back exactly where it was: a tombstone
+   * keeps its place in the order, so a new child of it lands at the deleted character's spot.
+   * @throws CrdtError('UNKNOWN_ID') if `after` has not been inserted.
+   */
+  insertAfter(after: Id, ch: string): InsOp {
+    if (!this.has(after)) throw new CrdtError('UNKNOWN_ID', `unknown id ${key(after)}`);
+    if (this.clockValue >= MAX_N) {
+      throw new CrdtError('N_OUT_OF_RANGE', 'Lamport clock exhausted');
+    }
+    const op: InsOp = {
+      t: 'ins',
+      id: { c: this.clientId, n: this.clockValue + 1 },
+      parent: isRoot(after) ? ROOT : after,
+      ch,
+    };
+    this.apply(op);
+    return op;
+  }
+
+  /** Deletes the character `id` if it exists and is visible; otherwise returns null. */
+  deleteById(id: Id): DelOp | null {
+    const node = this.nodes.get(key(id));
+    if (!node || node.deleted) return null;
+    const op: DelOp = { t: 'del', id };
+    this.apply(op);
+    return op;
+  }
+
+  /** The character `id` (deleted or not), or undefined if unknown. */
+  charOf(id: Id): string | undefined {
+    return this.nodes.get(key(id))?.ch;
+  }
+
   /** Deletes the visible character starting at UTF-16 offset `index`. */
   localDelete(index: number): DelOp {
     const hit = this.locate(index);

@@ -121,6 +121,8 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
   const [title, setTitle] = useState('');
   const [canRename, setCanRename] = useState(false);
   const [peers, setPeers] = useState<PeerCursor[]>([]);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
   const [text, setText] = useState('');
   const [draft, setDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -145,6 +147,8 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
         setTitle(state.title);
         setCanRename(state.canRename);
         setPeers(state.peers);
+        setCanUndo(state.canUndo);
+        setCanRedo(state.canRedo);
         setText(state.text);
         const ta = textarea.current;
         // Never touch the textarea during IME composition; the client holds remote ops.
@@ -165,6 +169,22 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
   useEffect(() => {
     document.title = title ? `${title} · SyncPad` : 'SyncPad';
   }, [title]);
+
+  // The browser's own undo (Edit menu, context menu, shortcuts) would replay old textarea
+  // values over collaborators' edits; route it to the collaborative undo instead.
+  useEffect(() => {
+    const ta = textarea.current;
+    if (!ta) return;
+    const onBeforeInput = (e: InputEvent) => {
+      if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+        e.preventDefault();
+        if (e.inputType === 'historyUndo') client.current?.undo();
+        else client.current?.redo();
+      }
+    };
+    ta.addEventListener('beforeinput', onBeforeInput);
+    return () => ta.removeEventListener('beforeinput', onBeforeInput);
+  }, []);
 
   const selection = (ta: HTMLTextAreaElement) => ({
     start: ta.selectionStart,
@@ -242,6 +262,22 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
           <option value="txt">as .txt</option>
           <option value="md">as .md</option>
         </select>
+        <button
+          type="button"
+          disabled={!canUndo}
+          title="Undo your last change (Ctrl+Z)"
+          onClick={() => client.current?.undo()}
+        >
+          Undo
+        </button>
+        <button
+          type="button"
+          disabled={!canRedo}
+          title="Redo (Ctrl+Shift+Z)"
+          onClick={() => client.current?.redo()}
+        >
+          Redo
+        </button>
         <button type="button" onClick={() => setShowHistory(true)}>
           History
         </button>
@@ -293,6 +329,15 @@ function Editor({ doc, me }: { doc: string; me: Me | null }) {
             client.current?.cursorMoved(selection(e.currentTarget));
           }}
           onSelect={(e) => client.current?.cursorMoved(selection(e.currentTarget))}
+          onKeyDown={(e) => {
+            if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+            const k = e.key.toLowerCase();
+            if (k === 'z' || k === 'y') {
+              e.preventDefault();
+              if (k === 'y' || e.shiftKey) client.current?.redo();
+              else client.current?.undo();
+            }
+          }}
           onCompositionStart={() => {
             composing.current = true;
             client.current?.compositionStart();
