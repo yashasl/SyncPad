@@ -52,6 +52,14 @@ describe('api client', () => {
     expect(put.calls[0]?.init.body).toBe('{"title":"Plan"}');
   });
 
+  it('imports a file with one JSON POST', async () => {
+    const f = fakeFetch(201, { id: 'd1', characters: 2 });
+    expect(await createApi(f.impl).importDoc('notes', 'hi')).toEqual({ id: 'd1', characters: 2 });
+    expect(f.calls[0]?.url).toBe('/api/import');
+    expect(f.calls[0]?.init.method).toBe('POST');
+    expect(f.calls[0]?.init.body).toBe('{"title":"notes","text":"hi"}');
+  });
+
   it('posts the Firebase ID token to the exchange endpoint', async () => {
     const f = fakeFetch(200, { user: { email: 'a@example.test', name: null } });
     await createApi(f.impl).signIn('header.payload.signature');

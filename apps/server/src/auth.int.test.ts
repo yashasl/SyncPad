@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { Rga } from '@syncpad/crdt';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -644,5 +645,72 @@ describe('presence names', () => {
       peers: { name: string }[];
     };
     expect(snapshot.peers.map((p) => p.name)).toEqual(['alice.liddell']);
+  });
+});
+
+describe('import a text file', () => {
+  it('creates a private, owned document whose history replays to the exact text', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const text = 'Hello 😀\r\nline two\r\n\ttabbed — end';
+    const r = await alice.json('/api/import', 'POST', { title: ' notes.txt ', text });
+    expect(r.status).toBe(201);
+    const { id, characters } = (await r.json()) as { id: string; characters: number };
+    const expected = text.replace(/\r\n/g, '\n');
+    expect(characters).toBe([...expected].length);
+
+    const c = await alice.join(st, id);
+    expect(c.messages[0]).toMatchObject({ type: 'access', role: 'owner', title: 'notes.txt' });
+    const replica = new Rga(c.clientId);
+    for (const { op } of c.seen()) replica.apply(op);
+    expect(replica.text()).toBe(expected);
+    expect(replica.pendingCount).toBe(0);
+    // The imported document keeps working: the owner can type after it.
+    c.send(replica.localInsert(replica.visibleLength, '!'));
+    await c.waitForSeen(characters + 1);
+
+    const anon = await joinWith(st, id);
+    expect(anon.messages.some(isError('FORBIDDEN'))).toBe(true);
+    const list = (await (await alice.fetch('/api/docs')).json()) as {
+      documents: { id: string; title: string }[];
+    };
+    expect(list.documents.find((d) => d.id === id)?.title).toBe('notes.txt');
+  });
+
+  it('imports an empty file', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const r = await alice.json('/api/import', 'POST', { title: 'empty', text: '' });
+    expect(r.status).toBe(201);
+    const { id } = (await r.json()) as { id: string };
+    const c = await alice.join(st, id);
+    expect(c.seen()).toEqual([]);
+  });
+
+  it('validates the request', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const post = (body: unknown, headers?: Record<string, string>) =>
+      alice.json('/api/import', 'POST', body, headers);
+    expect((await post({ title: 'x', text: 'a'.repeat(50_001) })).status).toBe(413);
+    expect((await post({ title: 'x', text: '😀'.repeat(50_000) })).status).toBe(201);
+    expect((await post({ title: 'x', text: 'broken \ud83d emoji' })).status).toBe(400);
+    expect((await post({ title: 'x', text: 5 })).status).toBe(400);
+    expect((await post({ title: 'a\nb', text: 'ok' })).status).toBe(400);
+    expect((await post({ title: 'x', text: 'ok', extra: 1 })).status).toBe(400);
+    expect(
+      (await post({ title: 'x', text: 'ok' }, { Origin: 'https://evil.example' })).status,
+    ).toBe(403);
+    expect(
+      (await new Browser(st.base).json('/api/import', 'POST', { title: 'x', text: 'ok' })).status,
+    ).toBe(401);
+  });
+
+  it('keeps the small body limit on other API routes', async () => {
+    const st = await stack();
+    const alice = await signedIn(st, email());
+    const doc = await newDoc(alice);
+    const big = await alice.json(`/api/docs/${doc}/title`, 'PUT', { title: 'x'.repeat(20_000) });
+    expect(big.status).toBe(413);
   });
 });
