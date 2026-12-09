@@ -60,6 +60,19 @@ describe('api client', () => {
     expect(f.calls[0]?.init.body).toBe('{"title":"notes","text":"hi"}');
   });
 
+  it('transfers ownership and deletes with CSRF-safe JSON requests', async () => {
+    const t = fakeFetch(200, { linkAccess: 'none', members: [], invites: [] });
+    await createApi(t.impl).transferOwner('d1', 'bob@example.test');
+    expect(t.calls[0]?.url).toBe('/api/docs/d1/owner');
+    expect(t.calls[0]?.init.method).toBe('PUT');
+    expect(t.calls[0]?.init.body).toBe('{"email":"bob@example.test"}');
+    const d = fakeFetch(204, null);
+    await expect(createApi(d.impl).deleteDoc('d1')).resolves.toBeUndefined();
+    expect(d.calls[0]?.url).toBe('/api/docs/d1');
+    expect(d.calls[0]?.init.method).toBe('DELETE');
+    expect(d.calls[0]?.init.headers).toEqual({ 'Content-Type': 'application/json' });
+  });
+
   it('posts the Firebase ID token to the exchange endpoint', async () => {
     const f = fakeFetch(200, { user: { email: 'a@example.test', name: null } });
     await createApi(f.impl).signIn('header.payload.signature');

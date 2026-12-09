@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   Accounts,
   EmailInUseError,
+  InviteLimitError,
   MAX_TITLE_LENGTH,
   SESSION_TTL_MS,
   type Session,
@@ -64,6 +65,8 @@ export interface ApiDeps {
   closeSession(sessionId: string): void;
   /** Tells every open socket of a document its new title. */
   broadcastTitle(docId: string, title: string): void;
+  /** Closes every socket of a deleted document (they must not reconnect). */
+  closeDocument(docId: string): void;
 }
 
 /** Small JSON API on plain node:http. Returns false if the path is not under /api/. */
@@ -169,6 +172,7 @@ export function createApi(deps: ApiDeps) {
         name: m.name,
         role: m.role,
       })),
+      invites: await accounts.invites(docId),
     };
   }
 
@@ -218,6 +222,7 @@ export function createApi(deps: ApiDeps) {
         if (!(err instanceof EmailInUseError)) throw err;
         throw new HttpError(409, err.message);
       }
+      await accounts.claimInvites(user.id, user.email);
       const token = await accounts.createSession(user.id);
       log.info('signed in');
       return send(
@@ -281,7 +286,20 @@ export function createApi(deps: ApiDeps) {
       return send(res, 201, { id });
     }
 
-    const m = /^\/api\/docs\/([^/]+)\/(members|link-access|title)$/.exec(pathname);
+    const whole = /^\/api\/docs\/([^/]+)$/.exec(pathname);
+    if (whole && method === 'DELETE') {
+      checkCsrf(req);
+      await readJson(req);
+      const docId = (whole[1] as string).toLowerCase();
+      if (!isUuid(docId)) throw new HttpError(404, 'document not found');
+      const s = await requireSession(req);
+      await requireOwner(docId, s.user.id);
+      deps.closeDocument(docId);
+      await accounts.deleteDocument(docId);
+      return send(res, 204, undefined);
+    }
+
+    const m = /^\/api\/docs\/([^/]+)\/(members|link-access|title|owner)$/.exec(pathname);
     if (m) {
       const docId = (m[1] as string).toLowerCase();
       if (!isUuid(docId)) throw new HttpError(404, 'document not found');
@@ -305,10 +323,35 @@ export function createApi(deps: ApiDeps) {
         }
         const target = await accounts.userByEmail(email);
         if (!target) {
-          throw new HttpError(404, 'no SyncPad user with that email (they must sign in once)');
+          // Not signed up yet: keep an invitation; it becomes a membership on first sign-in.
+          if (!/^[^\s@]+@[^\s@]+$/.test(email)) throw new HttpError(400, 'email is not valid');
+          try {
+            await accounts.setInvite(docId, email, role);
+          } catch (err) {
+            if (err instanceof InviteLimitError) throw new HttpError(409, err.message);
+            throw err;
+          }
+          return send(res, 200, await membersBody(docId));
         }
         if (target.id === s.user.id) throw new HttpError(400, 'you cannot change your own role');
         await accounts.setMember(docId, target.id, role);
+        await accounts.setInvite(docId, email, null);
+        await deps.reevaluate(docId);
+        return send(res, 200, await membersBody(docId));
+      }
+      if (m[2] === 'owner' && method === 'PUT') {
+        checkCsrf(req);
+        const body = await readJson(req);
+        exactKeys(body, ['email']);
+        const s = await requireSession(req);
+        await requireOwner(docId, s.user.id);
+        if (typeof body.email !== 'string') throw new HttpError(400, 'email must be a string');
+        const target = await accounts.userByEmail(body.email);
+        if (target?.id === s.user.id) throw new HttpError(400, 'you already own this document');
+        if (!target || (await accounts.memberRole(docId, target.id)) === null) {
+          throw new HttpError(404, 'the new owner must already be a member of this document');
+        }
+        await accounts.transferOwnership(docId, s.user.id, target.id);
         await deps.reevaluate(docId);
         return send(res, 200, await membersBody(docId));
       }

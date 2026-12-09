@@ -778,3 +778,21 @@ is now checked by its own exit code.
 - Gate: integration 82/82 (4 new: exact round-trip incl. emoji and CRLF, empty file,
   validation incl. 50 000-emoji file accepted and 50 001 rejected, small limit elsewhere);
   web 72; lint exit 0; typecheck 0.
+
+## After v0.4.0 — feature 6: document management (2026-12-09)
+
+- `migrations/004_invites.sql`: `document_invites(doc_id, email lower-case, role, created_at)`.
+- API: `DELETE /api/docs/:id` (owner; closes sockets with `DOC_DELETED` first, then deletes —
+  FK cascades remove ops, members, invites); `PUT /api/docs/:id/owner {email}` (owner; target
+  must already be a member; old owner becomes editor; open sockets get their new role);
+  `PUT /api/docs/:id/members` with an unknown email now stores an invitation (was 404), which
+  becomes a membership when that verified email first signs in (`claimInvites`); members
+  responses include `invites`. Cap: 100 pending invitations per document (409).
+- Web: Share dialog lists pending invitations (cancel), "Make owner", "Delete document"
+  (both confirmed); placeholder no longer says the person must have signed in.
+- Changed test (intended): "validates member updates" expected 404 for an unknown email;
+  unknown emails now become invitations, so that line checks an invalid address (400) and the
+  invitation flow has its own tests.
+- Gate: integration 86/86 (4 new: delete incl. CSRF/non-owner/data removal/socket close;
+  transfer incl. non-member/self/non-owner; invite → sign-in → access with case-insensitive
+  email; cancel + cap); web 73; lint exit 0; typecheck 0.

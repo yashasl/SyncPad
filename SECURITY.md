@@ -142,6 +142,25 @@ with `JWSSignatureVerificationFailed`).
 | No self-echo; leave not announced while a reconnected copy is present | `announces joins, relays cursors to others only…`, `does not announce a leave while…`                               |
 | Lone surrogates rejected                                              | `rejects a lone high surrogate as ch` (and 4 more), `stores an emoji as one character and rejects a lone surrogate` |
 
+### Document management (after v0.4.0)
+
+- Delete (`DELETE /api/docs/:id`), transfer ownership (`PUT /api/docs/:id/owner`) and
+  invitations are owner-only and CSRF-checked; non-owners get 404. Deleting closes every open
+  socket with `DOC_DELETED` (1008, the client does not reconnect) before the rows are removed,
+  so queued ops of those sockets are dropped instead of re-creating the document.
+- Invitations for people who have not signed in are stored by lower-cased email and turned
+  into memberships on sign-in. This trusts the email only because sign-in requires a verified
+  email from Google (Firebase `email_verified`). At most 100 pending invitations per document.
+- Import (`POST /api/import`) is signed-in, CSRF-checked, size-limited (256 KB body, 50 000
+  characters) and rejects broken Unicode; it is the only route with a body limit above 16 KB.
+
+| Control                                                                 | Test                                                                           |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Delete: owner only, CSRF, data removed, sockets closed with DOC_DELETED | `lets the owner delete a document…`                                            |
+| Transfer: owner only, target must be a member, old owner demoted live   | `transfers ownership to a member…`                                             |
+| Invites claimed only by that email on sign-in; cancel; 100 cap          | `invites someone who has not signed in yet…`, `cancels invites and caps them…` |
+| Import limits and validation; small body limit elsewhere                | `validates the request`, `keeps the small body limit on other API routes`      |
+
 ### Docker / nginx layer
 
 Checked by `scripts/smoke.mjs` (`npm run smoke`) against `docker compose up`, and by the

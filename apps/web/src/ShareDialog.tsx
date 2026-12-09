@@ -63,7 +63,7 @@ export function ShareDialog({ api, doc, onClose }: Props) {
           <input
             type="email"
             required
-            placeholder="Email of someone who has signed in"
+            placeholder="Email address (they can sign in later)"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             aria-label="Email"
@@ -110,8 +110,40 @@ export function ShareDialog({ api, doc, onClose }: Props) {
                   >
                     Remove
                   </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Make ${m.email} the owner? You will become an editor and can no longer manage sharing.`,
+                        )
+                      ) {
+                        void run(() => api.transferOwner(doc, m.email)).then((ok) => {
+                          if (ok) onClose();
+                        });
+                      }
+                    }}
+                  >
+                    Make owner
+                  </button>
                 </>
               )}
+            </li>
+          ))}
+          {sharing?.invites.map((inv) => (
+            <li key={`invite:${inv.email}`} className="invite-pending">
+              <span className="who" title="Gets access when they first sign in">
+                {inv.email} <em>(invited)</em>
+              </span>
+              <span className="role">{inv.role === 'editor' ? 'Editor' : 'Viewer'}</span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void run(() => api.setMember(doc, inv.email, null))}
+              >
+                Cancel invite
+              </button>
             </li>
           ))}
         </ul>
@@ -130,6 +162,25 @@ export function ShareDialog({ api, doc, onClose }: Props) {
           </select>
         </label>
         <div className="actions">
+          <button
+            type="button"
+            className="danger"
+            disabled={busy}
+            onClick={() => {
+              if (window.confirm('Delete this document for everyone? This cannot be undone.')) {
+                setBusy(true);
+                api.deleteDoc(doc).then(
+                  () => window.location.assign('/'),
+                  (err: Error) => {
+                    setError(err.message);
+                    setBusy(false);
+                  },
+                );
+              }
+            }}
+          >
+            Delete document
+          </button>
           <button type="button" onClick={onClose}>
             Done
           </button>
