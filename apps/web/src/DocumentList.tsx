@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Api, DocumentSummary, Me } from './api.js';
+import { matchesTitle } from './stats.js';
 
 const ROLE_LABEL = { owner: 'Owner', editor: 'Editor', viewer: 'Viewer' } as const;
 
@@ -33,6 +34,7 @@ interface Props {
 /** Home page for signed-in users: their documents (owned and shared), newest edit first. */
 export function DocumentList({ api, account }: Props) {
   const [docs, setDocs] = useState<DocumentSummary[] | null>(null);
+  const [query, setQuery] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -61,7 +63,17 @@ export function DocumentList({ api, account }: Props) {
         </button>
         {account}
       </header>
-      <h2 className="list-title">My documents</h2>
+      <div className="list-head">
+        <h2 className="list-title">My documents</h2>
+        <input
+          type="search"
+          className="search"
+          placeholder="Filter by title"
+          aria-label="Filter documents by title"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </div>
       {error && (
         <p className="error" role="alert">
           {error}
@@ -71,19 +83,24 @@ export function DocumentList({ api, account }: Props) {
       {docs?.length === 0 && (
         <p className="note">No documents yet. Create one with “New private doc”.</p>
       )}
+      {docs && docs.length > 0 && !docs.some((d) => matchesTitle(d.title, query)) && (
+        <p className="note">No documents match “{query}”.</p>
+      )}
       {docs && docs.length > 0 && (
         <ul className="doc-list">
-          {docs.map((d) => (
-            <li key={d.id}>
-              <a href={`/?doc=${encodeURIComponent(d.id)}`} className={d.title ? '' : 'untitled'}>
-                {d.title || 'Untitled'}
-              </a>
-              <span className="role">{ROLE_LABEL[d.role]}</span>
-              <time dateTime={d.updatedAt} title={new Date(d.updatedAt).toLocaleString()}>
-                {relativeTime(d.updatedAt)}
-              </time>
-            </li>
-          ))}
+          {docs
+            .filter((d) => matchesTitle(d.title, query))
+            .map((d) => (
+              <li key={d.id}>
+                <a href={`/?doc=${encodeURIComponent(d.id)}`} className={d.title ? '' : 'untitled'}>
+                  {d.title || 'Untitled'}
+                </a>
+                <span className="role">{ROLE_LABEL[d.role]}</span>
+                <time dateTime={d.updatedAt} title={new Date(d.updatedAt).toLocaleString()}>
+                  {relativeTime(d.updatedAt)}
+                </time>
+              </li>
+            ))}
         </ul>
       )}
     </main>
