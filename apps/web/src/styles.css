@@ -419,6 +419,13 @@ button.danger {
   color: var(--bad);
 }
 
+.doc-list button.delete {
+  padding: 2px 10px;
+  border-color: var(--bad);
+  color: var(--bad);
+  font-size: 0.85rem;
+}
+
 .snippet {
   flex-basis: 100%;
   margin: 0;
