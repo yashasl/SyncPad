@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { relativeTime } from './DocumentList.js';
+import { relativeTime, withoutDoc } from './DocumentList.js';
 
 describe('relativeTime', () => {
   const now = Date.parse('2026-12-07T12:00:00Z');
@@ -17,5 +17,18 @@ describe('relativeTime', () => {
 
   it('returns an empty string for a bad date', () => {
     expect(relativeTime('not a date', now)).toBe('');
+  });
+});
+
+describe('withoutDoc', () => {
+  it('removes only the deleted document and keeps the order', () => {
+    const docs = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+    expect(withoutDoc(docs, 'b')).toEqual([{ id: 'a' }, { id: 'c' }]);
+    expect(withoutDoc(docs, 'zzz')).toEqual(docs);
+    expect(withoutDoc([{ id: 'a' }], 'a')).toEqual([]);
+  });
+
+  it('keeps null (list not loaded yet) as null', () => {
+    expect(withoutDoc(null, 'a')).toBeNull();
   });
 });

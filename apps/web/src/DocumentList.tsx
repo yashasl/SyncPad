@@ -26,6 +26,11 @@ export function relativeTime(iso: string, now: number = Date.now()): string {
   return rtf.format(Math.round(value), 'year');
 }
 
+/** `items` without the document `id` (used after a delete); keeps null (= not loaded) as is. */
+export function withoutDoc<T extends { id: string }>(items: T[] | null, id: string): T[] | null {
+  return items && items.filter((d) => d.id !== id);
+}
+
 interface Props {
   api: Api;
   me: Me;
@@ -42,6 +47,7 @@ export function DocumentList({ api, account }: Props) {
   const shown = filterByTitle(docs ?? [], query);
   const fileInput = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
 
   useEffect(() => {
     document.title = 'My documents · SyncPad';
@@ -83,6 +89,38 @@ export function DocumentList({ api, account }: Props) {
       setError((err as Error).message);
       setImporting(false);
     }
+  }
+
+  async function remove(d: { id: string; title: string }) {
+    const name = d.title || 'Untitled';
+    if (!window.confirm(`Delete “${name}” for everyone? This cannot be undone.`)) return;
+    setError(null);
+    setDeleting(d.id);
+    try {
+      await api.deleteDoc(d.id);
+      setDocs((prev) => withoutDoc(prev, d.id));
+      setResults((prev) => withoutDoc(prev, d.id));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDeleting(null);
+    }
+  }
+
+  /** Delete button, shown only to the owner (the server also enforces this). */
+  function deleteButton(d: Pick<DocumentSummary, 'id' | 'title' | 'role'>) {
+    if (d.role !== 'owner') return null;
+    return (
+      <button
+        type="button"
+        className="delete"
+        disabled={deleting === d.id}
+        aria-label={`Delete ${d.title || 'Untitled'}`}
+        onClick={() => void remove(d)}
+      >
+        {deleting === d.id ? 'Deleting…' : 'Delete'}
+      </button>
+    );
   }
 
   async function create() {
@@ -152,6 +190,7 @@ export function DocumentList({ api, account }: Props) {
                   </a>
                   <span className="role">{ROLE_LABEL[d.role]}</span>
                   <time dateTime={d.updatedAt}>{relativeTime(d.updatedAt)}</time>
+                  {deleteButton(d)}
                   {d.snippet !== null && <p className="snippet">…{d.snippet}…</p>}
                 </li>
               ))}
@@ -173,6 +212,7 @@ export function DocumentList({ api, account }: Props) {
               <time dateTime={d.updatedAt} title={new Date(d.updatedAt).toLocaleString()}>
                 {relativeTime(d.updatedAt)}
               </time>
+              {deleteButton(d)}
             </li>
           ))}
         </ul>
