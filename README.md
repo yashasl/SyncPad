@@ -122,8 +122,9 @@ How it works: the browser loads the Firebase SDK only when you click sign-in, sh
 popup, and sends the resulting Firebase ID token once to `POST /api/auth/firebase`. The server
 verifies it against Google's published certificates (RS256, issuer, audience = project id,
 expiry, recent sign-in, verified email, Google provider) and sets SyncPad's own HttpOnly
-session cookie; Firebase is then signed out in the browser. People must sign in once before
-they can be invited by email. In production `PUBLIC_URL` must be your https origin.
+session cookie; Firebase is then signed out in the browser. You can invite any email address:
+if that person has no account yet, the invitation is applied the first time they sign in. In
+production `PUBLIC_URL` must be your https origin.
 
 ## Development
 
@@ -143,7 +144,8 @@ ALLOWED_ORIGINS=http://localhost:5173 npm run dev -w @syncpad/server
 npm run dev -w @syncpad/web
 ```
 
-Then open http://localhost:5173.
+Then open http://localhost:5173. See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks to run
+and the pull-request workflow.
 
 ## Tests
 
@@ -181,12 +183,14 @@ edit". Serve it over HTTPS in production.
   emoji (family/ZWJ sequences, flags, skin tones) are several characters: concurrent edits
   can separate them into their parts, though the text always stays valid.
 - Every keystroke is an operation and tombstones are never removed, so document size grows
-  with history (capped at 200 000 ops per document by default). No snapshots yet.
+  with history (capped at 200 000 ops per document by default). Snapshots keep loading fast,
+  but old history is never compacted.
 - Rate limits are in memory and per server process; a single server instance is assumed.
 - Collaborator cursors are drawn by an overlay that mirrors the textarea's layout; unusual
   fonts or browser zoom levels can offset them slightly.
 - Anonymous documents can be read and edited by anyone with the link.
-- People must sign in once before they can be invited by email.
+- An invitation for someone without an account waits until they sign in with that exact
+  Google email; no invitation email is sent.
 - Sign-in requires Google via Firebase; the strict CSP is widened only for Firebase
   (`apis.google.com`, the Identity Toolkit/Secure Token APIs, `*.firebaseapp.com`).
 - TLS is not terminated by the bundled stack; put it behind an HTTPS proxy in production.
