@@ -1,0 +1,24 @@
+# HTTPS mode for the bundled stack. nginx terminates TLS on HTTPS_PORT (default 443) and
+# redirects HTTP_PORT (default 80) and 8080 to it. Usage:
+#   npm run cert:dev       # localhost certificate in docker/nginx/certs (or use your own)
+#   docker compose -f docker-compose.yml -f docker-compose.tls.yml up --build -d
+# Then open https://localhost (or https://localhost:<HTTPS_PORT>).
+services:
+  server:
+    environment:
+      # https => session cookies get the Secure flag; the browser origin becomes https.
+      PUBLIC_URL: ${TLS_PUBLIC_URL:-https://localhost}
+      ALLOWED_ORIGINS: ${TLS_ALLOWED_ORIGINS:-https://localhost}
+
+  web:
+    environment:
+      # The nginx image renders /etc/nginx/templates/*.template into this (writable tmpfs).
+      NGINX_ENVSUBST_OUTPUT_DIR: /tmp
+      SYNCPAD_HTTPS_PORT: ${HTTPS_PORT:-443}
+    ports:
+      - '${HTTP_PORT:-80}:8080'
+      - '${HTTPS_PORT:-443}:8443'
+    volumes:
+      - ./apps/web/nginx/tls.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./docker/nginx/certs:/etc/nginx/certs:ro
+      - ./apps/web/nginx/https-port.conf.template:/etc/nginx/templates/https-port.conf.template:ro
