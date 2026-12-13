@@ -985,6 +985,7 @@ Gate: new integration test `an op committed while a client loads history is sent
 exactly once` pauses `append()` after COMMIT with a test-only Store subclass (new
 `makeStore` option in `startTestServer`). It failed before the fix (`[2, 2]`) and passes
 after. Integration 99/99 on three runs; lint, typecheck, unit 66/67/90, build pass.
+
 ## After v0.4.0 — dependency updates from Dependabot #11–#15 (2026-12-13)
 
 Applied together on current `main`, pinned exactly (Dependabot had written `^` ranges for
