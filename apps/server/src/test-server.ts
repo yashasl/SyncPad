@@ -28,6 +28,8 @@ export interface TestServerOptions {
   logger?: Logger;
   /** Snapshot interval (ops) for tests; defaults to SNAPSHOT_EVERY. */
   snapshotEvery?: number;
+  /** Replaces the Store (e.g. a subclass that pauses at a chosen point). */
+  makeStore?: (pool: Pool, maxOpsPerDoc: number) => Store;
 }
 
 /** A port that was free a moment ago (tests only). */
@@ -55,7 +57,7 @@ export async function startTestServer(
   const snapshots = new Snapshots(pool, options.logger ?? silentLogger, options.snapshotEvery);
   const server = createSyncServer(
     config,
-    new Store(pool, config.maxOpsPerDoc),
+    options.makeStore?.(pool, config.maxOpsPerDoc) ?? new Store(pool, config.maxOpsPerDoc),
     new Accounts(pool),
     snapshots,
     new History(pool, snapshots),

@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Config } from './config.js';
 import { migrate } from './migrate.js';
+import { Store } from './store.js';
 import { createTempDatabase, type TempDatabase } from './test-db.js';
 import {
   ORIGIN,
@@ -36,8 +37,11 @@ afterAll(async () => {
   await db.drop();
 });
 
-async function server(overrides: Partial<Config> = {}): Promise<TestServer> {
-  const s = await startTestServer(db.url, overrides);
+async function server(
+  overrides: Partial<Config> = {},
+  options: Parameters<typeof startTestServer>[2] = {},
+): Promise<TestServer> {
+  const s = await startTestServer(db.url, overrides, options);
   servers.push(s);
   return s;
 }
@@ -163,6 +167,44 @@ describe('sync', () => {
       await count(s, 'SELECT count(*)::int AS n FROM operations WHERE doc_id = $1', [doc]),
     ).toBe(2);
     expect(await count(s, 'SELECT op_count AS n FROM documents WHERE id = $1', [doc])).toBe(2);
+  });
+
+  it('an op committed while a client loads history is sent to it exactly once', async () => {
+    // Pauses append() after COMMIT and before the server broadcasts: the window in which a
+    // joining client's history query can already see the op.
+    let hold: Promise<void> | null = null;
+    class PausingStore extends Store {
+      override async append(...args: Parameters<Store['append']>) {
+        const result = await super.append(...args);
+        if (hold) await hold;
+        return result;
+      }
+    }
+    const s = await server({}, { makeStore: (pool, max) => new PausingStore(pool, max) });
+    const doc = randomUUID();
+    const w = await join(s, doc);
+    const [a, b] = chain(w.clientId, 'ab');
+    w.send(a as Op);
+    await w.waitForSeen(1);
+
+    let release!: () => void;
+    hold = new Promise<void>((r) => (release = r));
+    w.send(b as Op);
+    const committed = async () =>
+      (await s.pool.query('SELECT 1 FROM operations WHERE doc_id = $1 AND seq = 2', [doc]))
+        .rowCount === 1;
+    for (let i = 0; i < 200 && !(await committed()); i++)
+      await new Promise((r) => setTimeout(r, 10));
+    expect(await committed()).toBe(true);
+
+    const reader = await join(s, doc, { since: 1 }); // its history already contains seq 2
+    expect(reader.seen().map((x) => x.seq)).toEqual([2]);
+    hold = null;
+    release(); // now the server broadcasts seq 2
+    await w.waitForSeen(2);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(reader.seen().map((x) => x.seq)).toEqual([2]);
+    expect(w.seen().map((x) => x.seq)).toEqual([1, 2]);
   });
 
   it('a reconnect with the exact since misses nothing under concurrent writers', async () => {
