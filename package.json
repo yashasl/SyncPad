@@ -22,7 +22,9 @@
     "test:integration": "npm run test:integration -w @syncpad/server",
     "smoke": "npm run build -w @syncpad/crdt && node scripts/smoke.mjs",
     "smoke:auth": "node scripts/smoke-auth.mjs",
-    "bench": "npm run build -w @syncpad/crdt && node scripts/bench-crdt.mjs"
+    "bench": "npm run build -w @syncpad/crdt && node scripts/bench-crdt.mjs",
+    "smoke:tls": "node scripts/smoke-tls.mjs",
+    "cert:dev": "node scripts/dev-cert.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

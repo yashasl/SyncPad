@@ -10,3 +10,4 @@
 !.env.example
 .vscode
 .idea
+docker/nginx/certs

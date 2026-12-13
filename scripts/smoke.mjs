@@ -222,6 +222,26 @@ check(
 );
 for (const ws of held) ws.terminate();
 
+// 7b. nginx limit_req on new /ws handshakes (5/s, burst 50). The attempts are sequential and
+// each is refused by the server (bad Origin, 403) before the next starts, so at most one is
+// open at a time: a 429 here comes from the handshake rate, not from limit_conn.
+await sleep(1000);
+let rateLimited = null;
+let attempts = 0;
+while (attempts < 150 && !rateLimited) {
+  attempts++;
+  const r = await tryUpgrade(`${WS_BASE}/ws?doc=${randomUUID()}`, 'https://evil.example');
+  if (r.ws) r.ws.terminate();
+  if (r.status === 429) rateLimited = r;
+}
+check(
+  'nginx limit_req refuses a flood of /ws handshakes',
+  rateLimited !== null && /nginx/i.test(rateLimited.body ?? '') && attempts > 20,
+  `429 after ${attempts} attempts`,
+);
+// Let the handshake budget refill (50 at 5/s) before anything else connects from this IP.
+await sleep(11_000);
+
 // 8. Postgres is not published on the host. Probing a host port is not enough (another
 // Postgres may legitimately listen on 5432), so ask Docker about the compose service itself.
 let publishers;

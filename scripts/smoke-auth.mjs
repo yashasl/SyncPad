@@ -113,6 +113,11 @@ try {
     set.replace(/=[^;]+/, '=<redacted>'),
   );
   check('signed in as alice', (await alice.me()).user?.email === aliceEmail);
+  const https = BASE.startsWith('https://');
+  check(
+    `the session cookie is ${https ? '' : 'not '}Secure over ${https ? 'HTTPS' : 'HTTP'}`,
+    /;\s*Secure(;|$)/i.test(set) === https,
+  );
 
   const forged = await new Browser().json('/api/auth/firebase', 'POST', {
     idToken: await fake.mint('eve@example.test', { wrongKey: true }),
@@ -179,6 +184,21 @@ try {
 
   const out = await alice.json('/api/logout', 'POST', {});
   check('logout clears the session', out.status === 204 && (await alice.me()).user === null);
+
+  // nginx limit_req on the sign-in exchange (6/min, burst 10), in front of the server's own
+  // per-IP login limit. Runs last because it uses up this IP's sign-in budget for a while.
+  const logins = await Promise.all(
+    Array.from({ length: 20 }, () =>
+      new Browser()
+        .json('/api/auth/firebase', 'POST', { idToken: 'not-a-token' })
+        .then(async (r) => ({ status: r.status, nginx: /nginx/i.test(await r.text()) })),
+    ),
+  );
+  check(
+    'nginx limit_req returns 429 for a burst of sign-in attempts',
+    logins.some((r) => r.status === 429 && r.nginx),
+    `${logins.filter((r) => r.status === 429).length}/20 limited`,
+  );
 } finally {
   await fake.close();
 }
