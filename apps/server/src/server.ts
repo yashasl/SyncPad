@@ -39,6 +39,11 @@ interface Conn {
   /** False until the full history has been sent; broadcasts are queued meanwhile. */
   ready: boolean;
   queued: StoredOp[];
+  /**
+   * Highest op seq already sent on this socket. An op can be committed (and so be in a
+   * joining client's history) before its broadcast runs; this keeps it from arriving twice.
+   */
+  sentSeq: number;
   alive: boolean;
   closing: boolean;
   helloTimer: NodeJS.Timeout | undefined;
@@ -243,7 +248,10 @@ export function createSyncServer(
     const frame = JSON.stringify({ type: 'op', seq: stored.seq, op: stored.op });
     for (const c of room.conns) {
       if (!c.ready) c.queued.push(stored);
-      else if (c.ws.readyState === c.ws.OPEN) c.ws.send(frame);
+      else if (stored.seq > c.sentSeq && c.ws.readyState === c.ws.OPEN) {
+        c.ws.send(frame);
+        c.sentSeq = stored.seq;
+      }
     }
   }
 
@@ -271,6 +279,7 @@ export function createSyncServer(
       clientId: null,
       ready: false,
       queued: [],
+      sentSeq: 0,
       alive: true,
       closing: false,
       helloTimer: undefined,
@@ -512,9 +521,13 @@ export function createSyncServer(
       return fail(conn, 'SERVER_ERROR', 'could not load history', 1011);
     }
     for (const stored of conn.queued) {
-      if (stored.seq > cursor) send(conn, { type: 'op', seq: stored.seq, op: stored.op });
+      if (stored.seq > cursor) {
+        send(conn, { type: 'op', seq: stored.seq, op: stored.op });
+        cursor = stored.seq;
+      }
     }
     conn.queued = [];
+    conn.sentSeq = cursor;
     conn.ready = true;
     // Presence: tell the newcomer who is here, and everyone else that it joined.
     const room = rooms.get(docId);

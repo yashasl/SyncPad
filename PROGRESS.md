@@ -970,3 +970,18 @@ on every PR.
 
 - The local certificate is not trusted by browsers until `ca.pem` is imported.
 - HTTPS mode uses host ports 80 and 443 unless `HTTP_PORT`/`HTTPS_PORT` are set.
+
+## After v0.4.0 — fix: an op could reach a joining client twice (2026-12-13)
+
+Found by CI on the Dependabot PR (#17): `a reconnect with the exact since misses nothing under
+concurrent writers` failed once with `expected 2 to be greater than 2`, a repeated seq on one
+socket. Cause: an op is committed in `store.append` before its broadcast runs. A client
+joining in that gap gets the op in its history and is marked ready, then the broadcast sends
+it again. The text was never wrong (the CRDT ignores duplicates), but the protocol promises
+increasing seqs per socket. Fix: each connection keeps `sentSeq` (highest seq sent) and
+`broadcast` skips ops at or below it.
+
+Gate: new integration test `an op committed while a client loads history is sent to it
+exactly once` pauses `append()` after COMMIT with a test-only Store subclass (new
+`makeStore` option in `startTestServer`). It failed before the fix (`[2, 2]`) and passes
+after. Integration 99/99 on three runs; lint, typecheck, unit 66/67/90, build pass.
