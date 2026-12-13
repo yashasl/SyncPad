@@ -907,3 +907,26 @@ Features 8 (stats, filter, search), 5 (export/import), 6 (delete, transfer, invi
 7 (snapshots), 1 (version history), 2 (collaborative undo/redo) and 3 (comments) are
 committed and pushed to `main`; the version stays v0.4.0 as requested. Totals: crdt 66,
 server 67, web 87 unit tests; integration 98; migrations 001–006.
+
+## After v0.4.0 — pull-request workflow and small changes (2026-12-09 to 2026-12-13)
+
+Changes now go through a branch and a pull request (CI must be green before a squash merge)
+instead of direct pushes to `main`. Still no version tag; the version stays v0.4.0.
+
+- #5 (fixes #4): "My documents" no longer shows an empty list under "No documents match" or
+  "Nothing found". Tested `filterByTitle` helper in `stats.ts`.
+- #6: `CONTRIBUTING.md`, issue templates (bug, feature, security contact link) and a PR
+  template.
+- #7: owners can delete a document from the "My documents" list and from search results
+  (before, only from the Share dialog). Uses the existing owner-only `DELETE /api/docs/:id`;
+  tested `withoutDoc` helper; a mutation check confirmed the test fails if it stops removing
+  the document. Not yet clicked through in a browser (real Google sign-in needs the Firebase
+  console setup).
+- #8: README fixes (restored the localhost link, updated notes about invitations and
+  snapshots, linked CONTRIBUTING.md).
+- #9: `@firebase/app` 0.16.8 and `@firebase/auth` 1.13.12 (patch releases, verified with
+  `npm view`). `@firebase/util` 1.15.4 still has an unapproved postinstall script, as 1.15.3
+  did; build and tests pass without it.
+
+Totals: crdt 66, server 67, web 90 unit tests; integration 98; migrations 001–006. CI green
+on every PR.
