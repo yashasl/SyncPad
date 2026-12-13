@@ -9,3 +9,6 @@ coverage/
 .DS_Store
 .vscode/
 .idea/
+
+# Local TLS certificates (npm run cert:dev); never committed or sent to a build.
+docker/nginx/certs/

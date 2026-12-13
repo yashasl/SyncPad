@@ -95,6 +95,31 @@ Open http://localhost:8080. A new document link is created for you; open the sam
 second tab (or send it to someone) to edit together. Stop with `docker compose down`
 (add `-v` to delete the data).
 
+## HTTPS with nginx (optional)
+
+The bundled nginx can terminate TLS itself. It serves the app on `https://`, redirects HTTP
+to HTTPS, and runs WebSockets over `wss://`:
+
+```sh
+npm ci && npm run cert:dev      # certificate for localhost in docker/nginx/certs/
+docker compose -f docker-compose.yml -f docker-compose.tls.yml up --build -d
+```
+
+Open https://localhost. `cert:dev` creates a throwaway local CA and a certificate for
+`localhost`; the browser warns until you trust `docker/nginx/certs/ca.pem` (or click through
+for a local test). For a real server, put your own `cert.pem` (full chain) and `key.pem` in
+`docker/nginx/certs/`, and set `TLS_PUBLIC_URL` and `TLS_ALLOWED_ORIGINS` in `.env` to your
+https origin. The folder is git-ignored.
+
+- **TLS**: TLS 1.2 and 1.3 only, forward-secret ciphers, HTTP/2, no session tickets.
+- **Redirects**: ports 80 and 8080 answer `301` to `https://`. HSTS (1 year) is sent for
+  real host names but not for `localhost`, so `http://localhost:5173` keeps working.
+- **Routing**: `/ws` (WebSocket upgrade), `/api/`, `/health` go to the server; everything
+  else is the static app (`apps/web/nginx/`: `site.conf` is shared by both modes).
+- **Rate limits** (per IP, a second layer in front of the server's own limits): `/api`
+  10 r/s (burst 20), sign-in 6/min (burst 10), new `/ws` handshakes 5/s (burst 50), and at
+  most 20 open `/ws` connections. Over the limit nginx answers `429`.
+
 ## Sign in with Google (optional, via Firebase)
 
 Without Firebase settings SyncPad runs in link-only mode (v0.1). With them, users sign in with
@@ -149,13 +174,14 @@ and the pull-request workflow.
 
 ## Tests
 
-| Command                                                | What it runs                                                                                                                                                                                                                          |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm test`                                             | Unit tests: CRDT (incl. seeded convergence), server config/protocol/limits, web sync client (fake WebSocket)                                                                                                                          |
-| `npm run test:integration`                             | Server against a real Postgres: sync, paging, reconnects, every adversarial case. Needs `TEST_DATABASE_URL` pointing at a role that can `CREATE DATABASE`, e.g. `postgres://postgres:devonly@127.0.0.1:5432/postgres`                 |
-| `npm run smoke`                                        | End-to-end checks through http://localhost:8080 against `docker compose up`                                                                                                                                                           |
-| `npm run smoke:auth`                                   | Firebase sign-in exchange, roles, CSRF and IDOR through the Docker stack using a fake Firebase certificate endpoint; start the stack with `docker compose -f docker-compose.yml -f docker-compose.auth-test.yml up --build -d --wait` |
-| `npm run lint` / `npm run typecheck` / `npm run build` | ESLint + Prettier, strict TypeScript, ordered build (crdt → server → web)                                                                                                                                                             |
+| Command                                                | What it runs                                                                                                                                                                                                                                                                                                              |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm test`                                             | Unit tests: CRDT (incl. seeded convergence), server config/protocol/limits, web sync client (fake WebSocket)                                                                                                                                                                                                              |
+| `npm run test:integration`                             | Server against a real Postgres: sync, paging, reconnects, every adversarial case. Needs `TEST_DATABASE_URL` pointing at a role that can `CREATE DATABASE`, e.g. `postgres://postgres:devonly@127.0.0.1:5432/postgres`                                                                                                     |
+| `npm run smoke`                                        | End-to-end checks through http://localhost:8080 against `docker compose up`                                                                                                                                                                                                                                               |
+| `npm run smoke:auth`                                   | Firebase sign-in exchange, roles, CSRF and IDOR through the Docker stack using a fake Firebase certificate endpoint; start the stack with `docker compose -f docker-compose.yml -f docker-compose.auth-test.yml up --build -d --wait`                                                                                     |
+| `npm run smoke:tls`                                    | HTTPS mode: certificate, TLS versions, HTTP/2, redirects, HSTS, `wss://`. Start with `npm run cert:dev` and `docker compose -f docker-compose.yml -f docker-compose.tls.yml up --build -d --wait`; run the other smoke tests over HTTPS with `SMOKE_BASE=https://localhost NODE_EXTRA_CA_CERTS=docker/nginx/certs/ca.pem` |
+| `npm run lint` / `npm run typecheck` / `npm run build` | ESLint + Prettier, strict TypeScript, ordered build (crdt → server → web)                                                                                                                                                                                                                                                 |
 
 Extra convergence seeds: `CRDT_SEEDS=7,8,9 npm test -w @syncpad/crdt`.
 
@@ -193,7 +219,8 @@ edit". Serve it over HTTPS in production.
   Google email; no invitation email is sent.
 - Sign-in requires Google via Firebase; the strict CSP is widened only for Firebase
   (`apis.google.com`, the Identity Toolkit/Secure Token APIs, `*.firebaseapp.com`).
-- TLS is not terminated by the bundled stack; put it behind an HTTPS proxy in production.
+- HTTPS mode publishes ports 80 and 443 on the host; if they are taken, change the `ports`
+  in `docker-compose.tls.yml` (the HTTP redirect assumes HTTPS is on port 443).
 
 See [PROGRESS.md](PROGRESS.md) for the full build log, decisions and verification results.
 

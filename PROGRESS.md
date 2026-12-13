@@ -930,3 +930,39 @@ instead of direct pushes to `main`. Still no version tag; the version stays v0.4
 
 Totals: crdt 66, server 67, web 90 unit tests; integration 98; migrations 001–006. CI green
 on every PR.
+
+## After v0.4.0 — nginx: HTTPS mode and more rate limits (2026-12-13)
+
+**What was built**
+
+- `apps/web/nginx/` replaces `apps/web/nginx.conf`: `common.conf` (zones, upstream),
+  `site.conf` (headers, routing, limits; shared), `default.conf` (HTTP on 8080, unchanged
+  behaviour) and `tls.conf` (HTTPS mode).
+- HTTPS mode, `docker-compose.tls.yml`: mounts `tls.conf` and `docker/nginx/certs/`, publishes
+  80→8080 (301 to https, except `/healthz`) and 443→8443 (TLS 1.2/1.3, Mozilla intermediate
+  ciphers, HTTP/2, no session tickets, HSTS 1 year for non-localhost hosts). The server gets
+  `PUBLIC_URL`/`ALLOWED_ORIGINS` = `https://localhost` by default (Secure cookies).
+- `npm run cert:dev` (`scripts/dev-cert.mjs`, uses the existing dev dependency
+  `@peculiar/x509`): throwaway ECDSA P-256 CA plus a `localhost`/127.0.0.1/::1 leaf. The CA
+  key is never written. `docker/nginx/certs/` is in `.gitignore` and `.dockerignore`.
+- New nginx limits: `POST /api/auth/firebase` 6/min burst 10; new `/ws` handshakes 5/s
+  burst 50 (next to the existing `limit_conn` 20).
+- CI's Docker job now also runs smoke:tls, smoke and smoke:auth in HTTPS mode.
+
+**Gate**
+
+- `docker compose exec web nginx -t` → syntax ok (both modes).
+- HTTP mode: `npm run smoke` → SMOKE OK, `npm run smoke:auth` → AUTH SMOKE OK (new checks:
+  /ws handshake flood → 429 after 38 attempts; sign-in burst 13/20 → 429; cookie not Secure).
+- HTTPS mode: `npm run smoke:tls` → TLS SMOKE OK (12 checks); smoke and smoke:auth with
+  `SMOKE_BASE=https://localhost` → OK (cookie Secure).
+- Mutation checks: allowing TLS 1.0/1.1 in `tls.conf` → `TLS 1.0 and 1.1 are refused` FAILS
+  (negotiated TLSv1.1); removing the two new `limit_req` lines → both new checks FAIL
+  (no 429 in 150 handshakes, 0/20 sign-ins limited). Files restored, checks pass again.
+- Found while testing: my first Secure-cookie regex had lost its backslash (`/;s*Secure/`) and
+  passed in HTTP mode by accident; fixed to `/;\s*Secure(;|$)/` and rerun in both modes.
+
+**Known limitations**
+
+- The local certificate is not trusted by browsers until `ca.pem` is imported.
+- HTTPS mode needs host ports 80 and 443; the redirect assumes HTTPS on 443.
