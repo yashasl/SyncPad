@@ -1,6 +1,6 @@
 # Build context: repository root (docker build -f apps/web/Dockerfile .)
 
-FROM node:26.14-alpine AS build
+FROM node:26.15-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/crdt/package.json packages/crdt/

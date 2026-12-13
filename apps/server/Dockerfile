@@ -1,6 +1,6 @@
 # Build context: repository root (docker build -f apps/server/Dockerfile .)
 
-FROM node:26.14-alpine AS build
+FROM node:26.15-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/crdt/package.json packages/crdt/
@@ -12,7 +12,7 @@ COPY packages/crdt packages/crdt
 COPY apps/server apps/server
 RUN npm run build -w @syncpad/crdt && npm run build -w @syncpad/server
 
-FROM node:26.14-alpine AS runtime
+FROM node:26.15-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json package-lock.json ./

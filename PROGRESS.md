@@ -985,3 +985,13 @@ Gate: new integration test `an op committed while a client loads history is sent
 exactly once` pauses `append()` after COMMIT with a test-only Store subclass (new
 `makeStore` option in `startTestServer`). It failed before the fix (`[2, 2]`) and passes
 after. Integration 99/99 on three runs; lint, typecheck, unit 66/67/90, build pass.
+
+## After v0.4.0 — dependency updates from Dependabot #11–#15 (2026-12-13)
+
+Applied together on current `main`, pinned exactly (Dependabot had written `^` ranges for
+`ws` and `vite` into the lockfile): `ws` 8.23.2, `jose` 6.3.1, `vite` 8.4.2,
+`eslint-config-prettier` 10.2.0, `typescript-eslint` 8.75.0 (peer `typescript <6.1.0`, so
+6.0.3 stays), and `node:26.15-alpine` in both Dockerfiles (verified with
+`docker manifest inspect`). Gate: lint, typecheck, unit 66/67/90, build, `npm audit` 0,
+integration 98/98, smoke + smoke:auth in HTTP and HTTPS mode, smoke:tls; server runs
+v26.15.0.
