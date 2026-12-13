@@ -31,13 +31,13 @@
     "@peculiar/x509": "3.1.0",
     "@types/node": "26.6.11",
     "eslint": "10.16.0",
-    "eslint-config-prettier": "10.1.9",
+    "eslint-config-prettier": "10.2.0",
     "globals": "17.15.0",
-    "jose": "6.3.0",
+    "jose": "6.3.1",
     "prettier": "3.10.2",
     "reflect-metadata": "0.2.2",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.74.0",
+    "typescript-eslint": "8.75.0",
     "vitest": "5.1.2"
   }
 }
