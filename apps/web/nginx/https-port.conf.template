@@ -1,0 +1,7 @@
+# HTTPS mode only. The nginx image renders this at container start (envsubst) into
+# /tmp/https-port.conf, which tls.conf includes: the ":port" suffix for HTTP -> HTTPS
+# redirects, empty on the default port 443.
+map "${SYNCPAD_HTTPS_PORT}" $syncpad_https_port {
+  443 '';
+  default ':${SYNCPAD_HTTPS_PORT}';
+}

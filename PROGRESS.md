@@ -939,7 +939,7 @@ on every PR.
   `site.conf` (headers, routing, limits; shared), `default.conf` (HTTP on 8080, unchanged
   behaviour) and `tls.conf` (HTTPS mode).
 - HTTPS mode, `docker-compose.tls.yml`: mounts `tls.conf` and `docker/nginx/certs/`, publishes
-  80→8080 (301 to https, except `/healthz`) and 443→8443 (TLS 1.2/1.3, Mozilla intermediate
+  `HTTP_PORT` (80)→8080 (301 to https, except `/healthz`) and `HTTPS_PORT` (443)→8443 (TLS 1.2/1.3, Mozilla intermediate
   ciphers, HTTP/2, no session tickets, HSTS 1 year for non-localhost hosts). The server gets
   `PUBLIC_URL`/`ALLOWED_ORIGINS` = `https://localhost` by default (Secure cookies).
 - `npm run cert:dev` (`scripts/dev-cert.mjs`, uses the existing dev dependency
@@ -947,7 +947,11 @@ on every PR.
   key is never written. `docker/nginx/certs/` is in `.gitignore` and `.dockerignore`.
 - New nginx limits: `POST /api/auth/firebase` 6/min burst 10; new `/ws` handshakes 5/s
   burst 50 (next to the existing `limit_conn` 20).
-- CI's Docker job now also runs smoke:tls, smoke and smoke:auth in HTTPS mode.
+- CI's Docker job now also runs smoke:tls, smoke and smoke:auth in HTTPS mode, on ports
+  8081/8443 (the first CI run failed: port 443 is already in use on GitHub's runners). The
+  redirect's port comes from `https-port.conf.template`, rendered by the nginx image's own
+  envsubst step into the `/tmp` tmpfs (compose `configs: content` is refused for read-only
+  containers). Verified locally on 8081/8443 and on 80/443.
 
 **Gate**
 
@@ -965,4 +969,4 @@ on every PR.
 **Known limitations**
 
 - The local certificate is not trusted by browsers until `ca.pem` is imported.
-- HTTPS mode needs host ports 80 and 443; the redirect assumes HTTPS on 443.
+- HTTPS mode uses host ports 80 and 443 unless `HTTP_PORT`/`HTTPS_PORT` are set.

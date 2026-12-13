@@ -219,8 +219,9 @@ edit". Serve it over HTTPS in production.
   Google email; no invitation email is sent.
 - Sign-in requires Google via Firebase; the strict CSP is widened only for Firebase
   (`apis.google.com`, the Identity Toolkit/Secure Token APIs, `*.firebaseapp.com`).
-- HTTPS mode publishes ports 80 and 443 on the host; if they are taken, change the `ports`
-  in `docker-compose.tls.yml` (the HTTP redirect assumes HTTPS is on port 443).
+- HTTPS mode publishes ports 80 and 443 on the host. If they are taken, set `HTTP_PORT` and
+  `HTTPS_PORT` in `.env` (and `TLS_PUBLIC_URL`/`TLS_ALLOWED_ORIGINS` to
+  `https://localhost:<HTTPS_PORT>`); redirects follow `HTTPS_PORT`.
 
 See [PROGRESS.md](PROGRESS.md) for the full build log, decisions and verification results.
 

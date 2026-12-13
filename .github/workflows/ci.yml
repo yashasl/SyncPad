@@ -67,6 +67,12 @@ jobs:
     name: Docker compose + smoke
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      # HTTPS mode on spare ports: 80/443 are not free on the hosted runners.
+      HTTP_PORT: '8081'
+      HTTPS_PORT: '8443'
+      TLS_PUBLIC_URL: https://localhost:8443
+      TLS_ALLOWED_ORIGINS: https://localhost:8443
     steps:
       - uses: actions/checkout@v7
         with:
@@ -94,7 +100,7 @@ jobs:
         run: npm run smoke:tls
       - name: Smoke and sign-in smoke tests over HTTPS
         env:
-          SMOKE_BASE: https://localhost
+          SMOKE_BASE: https://localhost:8443
           NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/docker/nginx/certs/ca.pem
         run: |
           npm run smoke

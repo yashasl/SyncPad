@@ -11,8 +11,10 @@ import { connect } from 'node:tls';
 import { WebSocket } from 'ws';
 
 const HOST = process.env.TLS_HOST ?? 'localhost';
+const PORT = Number(process.env.HTTPS_PORT ?? 443);
+const HTTP_PORT = Number(process.env.HTTP_PORT ?? 80);
 const CA = readFileSync(process.env.TLS_CA ?? 'docker/nginx/certs/ca.pem');
-const ORIGIN = `https://${HOST}`;
+const ORIGIN = `https://${HOST}${PORT === 443 ? '' : `:${PORT}`}`;
 let failures = 0;
 
 function check(name, ok, detail = '') {
@@ -23,7 +25,7 @@ function check(name, ok, detail = '') {
 /** TLS handshake only; resolves to the negotiated details or the error. */
 function handshake(options) {
   return new Promise((resolve) => {
-    const socket = connect({ host: HOST, port: 443, servername: HOST, ca: CA, ...options });
+    const socket = connect({ host: HOST, port: PORT, servername: HOST, ca: CA, ...options });
     socket.once('secureConnect', () => {
       resolve({
         ok: socket.authorized,
@@ -41,7 +43,7 @@ function handshake(options) {
 function get(path, headers = {}) {
   return new Promise((resolve, reject) => {
     const req = request(
-      { host: HOST, port: 443, path, headers, ca: CA, servername: HOST },
+      { host: HOST, port: PORT, path, headers, ca: CA, servername: HOST },
       (res) => {
         res.resume();
         res.on('end', () => resolve(res));
@@ -83,15 +85,15 @@ check(
 );
 
 // 4. Plain HTTP redirects to HTTPS, keeping path and query; the health check is not redirected.
-for (const port of [80, 8080]) {
+for (const port of [HTTP_PORT, 8080]) {
   const res = await fetch(`http://${HOST}:${port}/some/path?x=1`, { redirect: 'manual' });
   check(
     `http://…:${port} redirects to https with 301`,
-    res.status === 301 && res.headers.get('location') === `https://${HOST}/some/path?x=1`,
+    res.status === 301 && res.headers.get('location') === `${ORIGIN}/some/path?x=1`,
     `${res.status} ${res.headers.get('location')}`,
   );
 }
-const healthz = await fetch(`http://${HOST}:80/healthz`, { redirect: 'manual' });
+const healthz = await fetch(`http://${HOST}:${HTTP_PORT}/healthz`, { redirect: 'manual' });
 check('/healthz answers over plain HTTP for the container check', healthz.status === 200);
 
 // 5. The app is served over HTTPS with the security headers. No HSTS for localhost (it would
@@ -118,7 +120,10 @@ check(
 
 // 6. WebSockets work over TLS (wss://) with the https origin; the old http origin is refused.
 const history = await new Promise((resolve) => {
-  const ws = new WebSocket(`wss://${HOST}/ws?doc=${randomUUID()}`, { origin: ORIGIN, ca: CA });
+  const ws = new WebSocket(`wss://${HOST}:${PORT}/ws?doc=${randomUUID()}`, {
+    origin: ORIGIN,
+    ca: CA,
+  });
   const timer = setTimeout(() => {
     ws.terminate();
     resolve(null);
@@ -140,7 +145,7 @@ const history = await new Promise((resolve) => {
 check('wss:// connects and receives history', history !== null && Array.isArray(history.ops));
 
 const httpOrigin = await new Promise((resolve) => {
-  const ws = new WebSocket(`wss://${HOST}/ws?doc=${randomUUID()}`, {
+  const ws = new WebSocket(`wss://${HOST}:${PORT}/ws?doc=${randomUUID()}`, {
     origin: `http://${HOST}:8080`,
     ca: CA,
   });
