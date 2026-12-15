@@ -172,6 +172,38 @@ npm run dev -w @syncpad/web
 Then open http://localhost:5173. See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks to run
 and the pull-request workflow.
 
+## Linux setup (Fedora)
+
+Nothing in the repo is tied to one OS: `node_modules` is not committed, `npm ci` installs the
+native packages for the current platform, and `.gitattributes` keeps LF line endings. Moving a
+checkout from Windows only needs Node, Docker and a fresh `.env`.
+
+- **Docker**: install Docker Engine (`docker-ce`) with Compose v2; Docker Desktop is not needed.
+  Add yourself to the `docker` group to run it without `sudo`. With `docker.socket` enabled
+  the daemon starts on the first `docker` command after boot. The compose services have no
+  restart policy, so after a reboot run `docker compose up -d` again.
+- **Node 26**: Fedora packages it. The `-bin` packages provide the plain `node`, `npm` and
+  `npx` commands (otherwise the binary is only `node-26`):
+
+  ```sh
+  sudo dnf install nodejs26 nodejs26-bin nodejs26-npm-bin
+  ```
+
+- **fish shell**: nvm does not support fish; use the dnf packages above. Set variables with
+  `env`, for example
+  `env DATABASE_URL=postgres://postgres:devonly@127.0.0.1:5432/postgres ALLOWED_ORIGINS=http://localhost:5173 npm run dev -w @syncpad/server`.
+- **SELinux**: if Docker runs with SELinux labels enabled and Postgres cannot read
+  `/docker-entrypoint-initdb.d`, add `,z` to that bind mount in a local copy (`:ro,z`).
+
+Day to day with Docker:
+
+```sh
+docker compose up -d           # start (add --build after code changes or git pull)
+docker compose ps              # postgres, server and web should be running
+docker compose logs -f server  # follow one service's logs
+docker compose stop            # stop; data stays in the pgdata volume
+```
+
 ## Tests
 
 | Command                                                | What it runs                                                                                                                                                                                                                                                                                                              |

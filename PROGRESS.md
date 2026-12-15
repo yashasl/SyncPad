@@ -995,3 +995,12 @@ Applied together on current `main`, pinned exactly (Dependabot had written `^` r
 `docker manifest inspect`). Gate: lint, typecheck, unit 66/67/90, build, `npm audit` 0,
 integration 98/98, smoke + smoke:auth in HTTP and HTTPS mode, smoke:tls; server runs
 v26.15.0.
+
+## After v0.4.0 — docs: Linux (Fedora) setup (2026-12-15, branch `linux`)
+
+The project moved from a Windows machine to Fedora 45. No code or config change was needed;
+README gained a "Linux setup (Fedora)" section. Checked on this machine: Fedora's
+`nodejs26` (26.12.1) with `nodejs26-bin`/`nodejs26-npm-bin` providing `node`/`npm`;
+`docker-ce` 29.10.2 with `docker.socket` enabled (socket activation); SELinux enforcing but
+Docker not applying SELinux labels. Not run yet on Linux: `npm ci` and the gates (Node is not
+installed yet), so the Windows-only limitation on SIGTERM above is still unverified here.
