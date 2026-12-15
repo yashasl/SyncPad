@@ -187,6 +187,7 @@ checkout from Windows only needs Node, Docker and a fresh `.env`.
 
   ```sh
   sudo dnf install nodejs26 nodejs26-bin nodejs26-npm-bin
+  node -v   # should print v26.x
   ```
 
 - **fish shell**: nvm does not support fish; use the dnf packages above. Set variables with
