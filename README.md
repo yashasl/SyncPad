@@ -205,6 +205,9 @@ docker compose logs -f server  # follow one service's logs
 docker compose stop            # stop; data stays in the pgdata volume
 ```
 
+The development Postgres from [Development](#development) is a plain container: start it again
+after a reboot with `docker start syncpad-dev-pg`, and stop it with `docker stop syncpad-dev-pg`.
+
 ## Tests
 
 | Command                                                | What it runs                                                                                                                                                                                                                                                                                                              |
