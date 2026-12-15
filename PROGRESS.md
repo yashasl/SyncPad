@@ -1002,5 +1002,13 @@ The project moved from a Windows machine to Fedora 45. No code or config change 
 README gained a "Linux setup (Fedora)" section. Checked on this machine: Fedora's
 `nodejs26` (26.12.1) with `nodejs26-bin`/`nodejs26-npm-bin` providing `node`/`npm`;
 `docker-ce` 29.10.2 with `docker.socket` enabled (socket activation); SELinux enforcing but
-Docker not applying SELinux labels. Not run yet on Linux: `npm ci` and the gates (Node is not
-installed yet), so the Windows-only limitation on SIGTERM above is still unverified here.
+Docker not applying SELinux labels.
+
+Gate on Fedora 45 (Node 26.12.1, npm 11.20.0), all green with no changes: `npm ci` (0
+vulnerabilities), lint, typecheck, unit 66/67/90, build, `npm audit --omit=dev` 0,
+integration 99/99 against `postgres:16`, `docker compose up --build --wait` (all three
+healthy) and `npm run smoke` (SMOKE OK). Graceful shutdown now checked natively too: a
+server started with tsx logged `shutting down` (reason SIGTERM) and exited on SIGTERM.
+npm 11 warns that the install scripts of `esbuild` and `@firebase/util` are not covered by
+`allowScripts` and skips them; esbuild still works through its platform package, and the
+build and tests pass.
