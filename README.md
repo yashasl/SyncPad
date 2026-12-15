@@ -195,6 +195,8 @@ checkout from Windows only needs Node, Docker and a fresh `.env`.
   `env DATABASE_URL=postgres://postgres:devonly@127.0.0.1:5432/postgres ALLOWED_ORIGINS=http://localhost:5173 npm run dev -w @syncpad/server`.
 - **SELinux**: if Docker runs with SELinux labels enabled and Postgres cannot read
   `/docker-entrypoint-initdb.d`, add `,z` to that bind mount in a local copy (`:ro,z`).
+- **Ports in use**: if 8080, 5173 or 5432 is taken, find the process with
+  `sudo ss -ltnp | grep -E ':(8080|5173|5432) '`.
 
 Day to day with Docker:
 
