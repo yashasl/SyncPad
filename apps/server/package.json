@@ -17,7 +17,7 @@
     "@syncpad/crdt": "0.0.0",
     "jose": "6.3.1",
     "pg": "8.23.1",
-    "ws": "8.23.2"
+    "ws": "8.23.3"
   },
   "devDependencies": {
     "@types/pg": "8.23.1",
