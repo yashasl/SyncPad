@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@firebase/app": "0.16.8",
-    "@firebase/auth": "1.13.12",
+    "@firebase/auth": "1.13.13",
     "@syncpad/crdt": "0.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
