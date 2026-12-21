@@ -151,6 +151,30 @@ session cookie; Firebase is then signed out in the browser. You can invite any e
 if that person has no account yet, the invitation is applied the first time they sign in. In
 production `PUBLIC_URL` must be your https origin.
 
+## Configuration
+
+The server reads its settings from the environment and refuses to start if a value is
+invalid. Copy `.env.example` to `.env` for Docker; every variable is listed there with a
+fake example value.
+
+| Variable                                                          | Default                 | Purpose                                                             |
+| ----------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------- |
+| `DATABASE_URL`                                                    | required                | Postgres connection string (Docker Compose builds its own)          |
+| `ALLOWED_ORIGINS`                                                 | required                | Comma-separated exact origins allowed to open `/ws` and call `/api` |
+| `PORT`                                                            | `8080`                  | HTTP and WebSocket port                                             |
+| `TRUST_PROXY`                                                     | `false`                 | Read the client IP from `X-Forwarded-For` (only behind nginx)       |
+| `PUBLIC_URL`                                                      | `http://localhost:8080` | Public origin; `https://` makes session cookies `Secure`            |
+| `FIREBASE_PROJECT_ID`, `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN` | empty                   | Enable Google sign-in; leave all three empty for link-only mode     |
+| `MAX_LOGINS_PER_IP_PER_10_MIN`                                    | `20`                    | Sign-ins per IP per 10 minutes                                      |
+| `MAX_CONNECTIONS_PER_IP` / `MAX_CONNECTIONS_PER_DOC`              | `20` / `50`             | Open WebSocket connections                                          |
+| `OPS_PER_SECOND` / `OPS_BURST`                                    | `50` / `200`            | Per-socket token bucket for edits                                   |
+| `MAX_OPS_PER_DOC`                                                 | `200000`                | Operations stored per document                                      |
+| `MAX_NEW_DOCS_PER_IP_PER_HOUR`                                    | `30`                    | New documents per IP                                                |
+| `DB_STATEMENT_TIMEOUT_MS`                                         | `5000`                  | Postgres `statement_timeout` for the server's pool                  |
+
+HTTPS mode adds `HTTP_PORT`, `HTTPS_PORT`, `TLS_PUBLIC_URL` and `TLS_ALLOWED_ORIGINS` (see
+[HTTPS with nginx](#https-with-nginx-optional)).
+
 ## Development
 
 Requires Node 26 (see `.nvmrc`) and Docker for Postgres.
