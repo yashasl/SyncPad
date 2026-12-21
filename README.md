@@ -21,6 +21,22 @@ library: every replica converges to the same text no matter in which order edits
   security headers, non-root read-only containers. Every control has a test
   ([SECURITY.md](SECURITY.md)).
 
+## Contents
+
+- [How the CRDT works](#how-the-crdt-works)
+- [Architecture](#architecture)
+- [Project layout](#project-layout)
+- [Run with Docker](#run-with-docker)
+- [HTTPS with nginx (optional)](#https-with-nginx-optional)
+- [Sign in with Google (optional, via Firebase)](#sign-in-with-google-optional-via-firebase)
+- [Configuration](#configuration)
+- [Development](#development)
+- [Tests](#tests)
+- [Security model](#security-model)
+- [CI/CD](#cicd)
+- [Known limitations](#known-limitations)
+- [Roadmap](#roadmap)
+
 ## How the CRDT works
 
 Each character is a node with a unique id `{c: clientId, n: counter}` (a Lamport timestamp)
