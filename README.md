@@ -51,6 +51,8 @@ Alice: ins B, id a:2, parent a:1        Bob: ins C, id b:2, parent a:1
 The randomized test suite replays thousands of edits for 3 and 5 replicas with random
 delivery order, duplicates and late messages, and checks that all replicas end identical.
 
+The package's API and a usage example are in [packages/crdt/README.md](packages/crdt/README.md).
+
 ## Architecture
 
 ```
