@@ -81,6 +81,20 @@ pages of up to 2 000 ops, then every accepted op is broadcast as `{type:"op", se
 everyone in the document, sender included. Sequence numbers are assigned per document
 under a row lock, so a client that reconnects with the last `seq` it saw misses nothing.
 
+## Project layout
+
+```text
+packages/crdt/        @syncpad/crdt: the RGA CRDT and the text diff (no dependencies)
+apps/server/          @syncpad/server: WebSocket sync, auth API, Postgres store
+  src/                  server.ts (WebSocket), api.ts (HTTP API), protocol.ts (validation)
+  migrations/           numbered .sql files, applied on startup
+apps/web/             @syncpad/web: Vite + React client
+  src/sync.ts           SyncClient: replica, outbox, reconnects (no React)
+  nginx/                nginx config for the web image
+docker/postgres/      init script that creates the least-privilege app role
+scripts/              smoke tests, CRDT benchmark, dev certificate, fake Firebase
+```
+
 ## Run with Docker
 
 Requires Docker with Compose v2.
