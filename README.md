@@ -190,8 +190,8 @@ Extra convergence seeds: `CRDT_SEEDS=7,8,9 npm test -w @syncpad/crdt`.
 Signed-in users get private documents with owner / editor / viewer roles. Sessions are
 HttpOnly SameSite cookies whose tokens are stored only as hashes, and every state-changing
 request is CSRF-checked. Anonymous (v0.1-style) documents follow "anyone with the link can
-edit". Serve it over HTTPS in production.
-[SECURITY.md](SECURITY.md); please report vulnerabilities privately as described there.
+edit". Serve it over HTTPS in production. The full threat model and every control's test
+are in [SECURITY.md](SECURITY.md); please report vulnerabilities privately as described there.
 
 ## CI/CD
 
