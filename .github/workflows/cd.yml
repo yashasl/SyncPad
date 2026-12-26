@@ -40,7 +40,6 @@ jobs:
           owner="${GITHUB_REPOSITORY_OWNER,,}"  # GHCR names must be lowercase
           for app in server web; do
             image="ghcr.io/${owner}/syncpad-${app}"
-            # GHCR shows this label as the package description.
             case "$app" in
               server) description="SyncPad server: WebSocket sync, auth API and Postgres store for the real-time collaborative editor" ;;
               web) description="SyncPad web client: Vite + React editor, served by nginx" ;;
@@ -52,6 +51,12 @@ jobs:
               -t "${image}:${SHA}" -t "${image}:latest" .
             docker push "${image}:${SHA}"
             docker push "${image}:latest"
+            # The push is an index (the image plus its provenance attestation), and GHCR shows the
+            # index's description annotation, not the image label. The docker driver drops index
+            # annotations at build time, so rewrite the index in the registry, keeping its manifests.
+            docker buildx imagetools create \
+              --annotation "index:org.opencontainers.image.description=${description}" \
+              -t "${image}:${SHA}" -t "${image}:latest" "${image}:${SHA}"
           done
       - name: Log out
         if: always()
